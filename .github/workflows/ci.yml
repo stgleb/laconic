@@ -1,0 +1,63 @@
+# Checks every change to the code: the test suite, and a build of Go itself
+# from laconic's mirror copies of the official Go source.
+name: ci
+
+on:
+  push:
+    branches: ["**"]
+    paths-ignore: ["**.md", "LICENSE"]
+  pull_request:
+    paths-ignore: ["**.md", "LICENSE"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  # The Go release whose source is fetched, mirrored and built. The same
+  # release builds laconic and starts the build of that source.
+  GO_VERSION: "1.27.5"
+
+jobs:
+  test:
+    # A pull request from a branch of this repository is checked by its push.
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: ${{ env.GO_VERSION }}
+      - name: Check formatting
+        run: test -z "$(gofmt -l .)"
+      - run: go vet ./...
+      - run: go test ./...
+
+  gotree:
+    name: Go built from its mirror
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: ${{ env.GO_VERSION }}
+      - name: Fetch the Go repository at that release
+        run: git clone --depth 1 --branch "go$GO_VERSION" https://github.com/golang/go "$RUNNER_TEMP/go"
+      # Mirrors the tree, puts the copy in place of every Go file under
+      # src/, then builds Go with make.bash, builds every command, vets
+      # the standard library and runs a program with the result.
+      - name: Mirror it and build Go from the copies
+        run: bench/gotree.sh -s "$RUNNER_TEMP/go" -w "$RUNNER_TEMP/gotree"
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: gotree-logs
+          path: ${{ runner.temp }}/gotree/log
+          retention-days: 7

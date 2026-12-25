@@ -128,16 +128,18 @@ and `TestH2ListenerWithTLS` once, in the untouched tree only.
 `gotree.sh` copies the source tree of the Go on PATH, mirrors it, puts the
 mirror copy in place of every Go file under `src/`, and builds Go from the
 result with `make.bash`: compiler, linker, runtime, standard library and
-commands.
+commands. With `-s` it takes another tree, such as a clone of the Go
+repository at a release tag. The `ci` workflow runs it that way on every
+push, on a clone it makes for the run.
 
 ```sh
 bench/gotree.sh                           # mirror, build and vet: about 6 minutes
 bench/gotree.sh --test --cross --tokens   # everything below: about 35 minutes
 ```
 
-It writes up to 15 GB under `laconic-gotree` in the system temp folder, or
-the folder given with `-w`, most of it build caches. `--tokens` needs node
-and npm.
+It writes about 2.5 GB under `laconic-gotree` in the system temp folder, or
+the folder given with `-w`, and up to 15 GB with every option, most of it
+build caches. `--tokens` needs node and npm.
 
 Run on 2026-12-25 on Go 1.27.5, on the machine above.
 

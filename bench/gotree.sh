@@ -2,11 +2,14 @@
 # gotree.sh mirrors Go's own source tree with laconic, puts the mirror copy
 # of every Go file under src/ in place of the file, and builds Go from that.
 #
-#   bench/gotree.sh [-w dir] [--test] [--cross] [--tokens]
+#   bench/gotree.sh [-s tree] [-w dir] [--test] [--cross] [--tokens]
 #
-# The tree is that of the go on PATH, which must be a distribution with its
-# src/. Everything is written under dir, by default laconic-gotree in the
-# system temp folder; it takes about 3 GB.
+# The tree is the one given with -s, such as a clone of the Go repository at
+# a release tag, or else that of the go on PATH, which must then be a
+# distribution with its src/. The go on PATH also builds laconic and starts
+# the build of the tree. Everything is written under dir, by default
+# laconic-gotree in the system temp folder: about 2.5 GB, and up to 15 GB
+# with every option, most of it build caches.
 #
 #   --test   run the tests of the standard library and the commands on the
 #            mirror tree, then the packages that fail on the untouched tree
@@ -17,17 +20,23 @@
 set -euo pipefail
 
 usage() {
-	echo "usage: gotree.sh [-w dir] [--test] [--cross] [--tokens]" >&2
+	echo "usage: gotree.sh [-s tree] [-w dir] [--test] [--cross] [--tokens]" >&2
 	exit 2
 }
 
 here=$(cd "$(dirname "$0")" && pwd)
 work=${TMPDIR:-/tmp}/laconic-gotree
+from=
 tests=
 cross=
 count=
 while [ $# -gt 0 ]; do
 	case $1 in
+	-s)
+		[ $# -ge 2 ] || usage
+		from=$2
+		shift 2
+		;;
 	-w)
 		[ $# -ge 2 ] || usage
 		work=$2
@@ -49,11 +58,15 @@ while [ $# -gt 0 ]; do
 	esac
 done
 
-from=$(go env GOROOT)
-if [ ! -x "$from/src/make.bash" ]; then
-	echo "gotree: $from has no src/make.bash" >&2
+boot=$(go env GOROOT)
+if [ -z "$from" ]; then
+	from=$boot
+fi
+if [ ! -x "$from/src/make.bash" ] || [ ! -f "$from/VERSION" ]; then
+	echo "gotree: $from is not a Go release tree: it needs src/make.bash and VERSION" >&2
 	exit 1
 fi
+from=$(cd "$from" && pwd)
 mkdir -p "$work"
 work=$(cd "$work" && pwd)
 tree=$work/tree
@@ -63,7 +76,7 @@ log=$work/log
 
 # From here on each tree is built and run with its own tools.
 unset GOROOT GOFLAGS
-export GOROOT_BOOTSTRAP=$from GOTOOLCHAIN=local GOCACHE=$work/cache-min
+export GOROOT_BOOTSTRAP=$boot GOTOOLCHAIN=local GOCACHE=$work/cache-min
 
 # step <name> <dir> <command...> runs the command in dir, with its output in
 # a log named after the step, and stops the script if it fails.
@@ -78,11 +91,11 @@ step() {
 	fi
 }
 
-rm -rf "$tree" "$min" "$log" "$work/bin"
-mkdir -p "$tree" "$min" "$log" "$work/bin"
+rm -rf "$tree" "$min" "$log" "$work/bin" "$work/hello"
+mkdir -p "$tree" "$min" "$log" "$work/bin" "$work/hello"
 
-echo "tree: $from ($(cat "$from/VERSION" | head -1))"
-tar -C "$from" --exclude=./bin --exclude=./pkg/tool -cf - . | tar -C "$tree" -xf -
+echo "tree: $from ($(head -1 "$from/VERSION"))"
+tar -C "$from" --exclude=./.git --exclude=./bin --exclude=./pkg/tool -cf - . | tar -C "$tree" -xf -
 git -C "$tree" init -q
 step init "$tree" "$work/laconic" init
 tail -2 "$log/init.log"
@@ -121,6 +134,23 @@ step commands "$min/src" "$go" build -o "$work/bin/" cmd/...
 echo "commands built: $(ls "$work/bin" | wc -l)"
 step build "$min/src" "$go" build std cmd
 step vet "$min/src" "$go" vet std cmd
+
+# A program compiled, linked and run by the tools built from the copies.
+cat >"$work/hello/main.go" <<'EOF'
+package main
+
+import (
+	"fmt"
+	"runtime"
+	"strings"
+)
+
+func main() {
+	fmt.Println(strings.ToUpper("built by the mirror's"), runtime.Version())
+}
+EOF
+step hello "$work/hello" "$go" run main.go
+cat "$log/hello.log"
 
 if [ -n "$tests" ]; then
 	start=$SECONDS

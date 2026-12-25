@@ -425,7 +425,15 @@ go test ./e2e          # builds the binary and runs it on this repo's own code,
                        # and checks the Claude Code plugin's files and script
 claude plugin validate claude   # the plugin manifest and hooks
 python3 bench/bench.py # runs it on gin, caddy and fzf; see bench/README.md
+bench/gotree.sh        # builds Go itself from its mirror copies; see bench/README.md
 ```
+
+Every push that changes more than documentation is checked by the `ci`
+workflow: formatting, `go vet`, the whole test suite, and `bench/gotree.sh`
+on the official Go repository. The workflow clones that repository on the
+runner, at the release named in `.github/workflows/ci.yml`, mirrors it, and
+builds Go's compiler, runtime, standard library and commands from the
+copies. Go's source is fetched for the run only; none of it is kept here.
 
 This repository uses laconic on itself: `laconic.json` is checked in, and the
 end-to-end tests build, vet and test the minified copy of our own source in

@@ -497,9 +497,12 @@ translating the strings of `Edit`.
   right and a wrong checksum.
 
 Not in the test suite: an agent. The plugin was run by hand in headless
-Claude Code sessions; README.md says on what. Nor a build of anything as
-large as Go itself from its mirror copies: `bench/gotree.sh` does that, and
-`bench/README.md` has what it found.
+Claude Code sessions; README.md says on what.
+
+The `ci` workflow runs the suite on every push, and one check that is too
+large for it: `bench/gotree.sh` clones the official Go repository at a
+release, mirrors it, and builds Go from the mirror copies, every command
+included. `bench/README.md` has what that found when it was first run.
 
 ## Known limits
 
