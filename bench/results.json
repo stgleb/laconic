@@ -2,21 +2,21 @@
  "gin": {
   "commit": "78e23777fec1b94abebc532c7738e2ad24041dcc",
   "plain": {
-   "init_s": 0.167,
-   "init_peak_mb": 20.7,
-   "sync_s": 0.01,
-   "verify_s": 0.01,
+   "init_s": 0.198,
+   "init_peak_mb": 18.3,
+   "sync_s": 0.014,
+   "verify_s": 0.011,
    "files": 103,
    "mirrored": 103,
    "unmirrored": {},
    "orig_bytes": 717439,
    "mirror_bytes": 516912,
-   "table_bytes": 358463,
+   "table_bytes": 358431,
    "not_smaller": [],
    "orig_lines": 26119,
-   "mirror_lines": 216,
-   "longest_line": 62549,
-   "bytes_on_long_lines_pct": 89.1,
+   "mirror_lines": 2532,
+   "longest_line": 11196,
+   "bytes_on_long_lines_pct": 12.8,
    "tokens": {
     "orig": {
      "o200k": 201900,
@@ -24,8 +24,8 @@
      "bytes": 717439
     },
     "mirror": {
-     "o200k": 149799,
-     "cl100k": 147573,
+     "o200k": 148579,
+     "cl100k": 146309,
      "bytes": 516912
     },
     "orig_nontest": {
@@ -34,8 +34,8 @@
      "bytes": 236790
     },
     "mirror_nontest": {
-     "o200k": 35287,
-     "cl100k": 34782,
+     "o200k": 34805,
+     "cl100k": 34270,
      "bytes": 125314
     },
     "nocomments": {
@@ -46,13 +46,12 @@
    },
    "append": {
     "edited": 103,
-    "sync_s": 0.407,
+    "sync_s": 0.541,
     "sync_exit": 0,
     "merged": 103,
     "warnings": [],
     "lines_changed": {
-     "+1/-0": 99,
-     "+2/-0": 4
+     "+2/-0": 103
     },
     "no_longer_gofmt": [],
     "build_vet_exit": 0,
@@ -60,7 +59,7 @@
    },
    "body": {
     "edited": 21,
-    "sync_s": 0.148,
+    "sync_s": 0.189,
     "sync_exit": 0,
     "merged": 21,
     "warnings": [],
@@ -75,21 +74,21 @@
    }
   },
   "short": {
-   "init_s": 0.173,
-   "init_peak_mb": 21.3,
-   "sync_s": 0.01,
-   "verify_s": 0.009,
+   "init_s": 0.22,
+   "init_peak_mb": 20.4,
+   "sync_s": 0.014,
+   "verify_s": 0.012,
    "files": 103,
    "mirrored": 103,
    "unmirrored": {},
    "orig_bytes": 717439,
    "mirror_bytes": 460954,
-   "table_bytes": 488386,
+   "table_bytes": 488354,
    "not_smaller": [],
    "orig_lines": 26119,
-   "mirror_lines": 292,
-   "longest_line": 59967,
-   "bytes_on_long_lines_pct": 84.6,
+   "mirror_lines": 2608,
+   "longest_line": 11114,
+   "bytes_on_long_lines_pct": 11.3,
    "tokens": {
     "orig": {
      "o200k": 201900,
@@ -97,8 +96,8 @@
      "bytes": 717439
     },
     "mirror": {
-     "o200k": 145504,
-     "cl100k": 143918,
+     "o200k": 144285,
+     "cl100k": 142656,
      "bytes": 460954
     },
     "orig_nontest": {
@@ -107,20 +106,19 @@
      "bytes": 236790
     },
     "mirror_nontest": {
-     "o200k": 34069,
-     "cl100k": 33705,
+     "o200k": 33588,
+     "cl100k": 33195,
      "bytes": 104263
     }
    },
    "append": {
     "edited": 103,
-    "sync_s": 0.501,
+    "sync_s": 0.656,
     "sync_exit": 0,
     "merged": 103,
     "warnings": [],
     "lines_changed": {
-     "+1/-0": 99,
-     "+2/-0": 4
+     "+2/-0": 103
     },
     "no_longer_gofmt": [],
     "build_vet_exit": 0,
@@ -128,7 +126,7 @@
    },
    "body": {
     "edited": 21,
-    "sync_s": 0.173,
+    "sync_s": 0.233,
     "sync_exit": 0,
     "merged": 21,
     "warnings": [],
@@ -209,21 +207,21 @@
  "caddy": {
   "commit": "5d7ae8cad6598afddddab8fe68dcae058d67b0d6",
   "plain": {
-   "init_s": 0.795,
-   "init_peak_mb": 20.3,
-   "sync_s": 0.029,
-   "verify_s": 0.031,
+   "init_s": 0.924,
+   "init_peak_mb": 20.0,
+   "sync_s": 0.037,
+   "verify_s": 0.036,
    "files": 437,
    "mirrored": 437,
    "unmirrored": {},
    "orig_bytes": 4388153,
    "mirror_bytes": 2683629,
-   "table_bytes": 2514946,
+   "table_bytes": 2514666,
    "not_smaller": [],
    "orig_lines": 142776,
-   "mirror_lines": 5973,
-   "longest_line": 39729,
-   "bytes_on_long_lines_pct": 82.4,
+   "mirror_lines": 15138,
+   "longest_line": 17636,
+   "bytes_on_long_lines_pct": 22.2,
    "tokens": {
     "orig": {
      "o200k": 1202336,
@@ -231,8 +229,8 @@
      "bytes": 4388153
     },
     "mirror": {
-     "o200k": 772631,
-     "cl100k": 765300,
+     "o200k": 768343,
+     "cl100k": 760800,
      "bytes": 2683629
     },
     "orig_nontest": {
@@ -241,8 +239,8 @@
      "bytes": 2503766
     },
     "mirror_nontest": {
-     "o200k": 356258,
-     "cl100k": 352202,
+     "o200k": 353842,
+     "cl100k": 349683,
      "bytes": 1278212
     },
     "nocomments": {
@@ -253,14 +251,12 @@
    },
    "append": {
     "edited": 437,
-    "sync_s": 2.218,
+    "sync_s": 2.715,
     "sync_exit": 0,
     "merged": 437,
     "warnings": [],
     "lines_changed": {
-     "+2/-0": 138,
-     "+1/-0": 296,
-     "+2/-1": 3
+     "+2/-0": 437
     },
     "no_longer_gofmt": [],
     "build_vet_exit": 0,
@@ -268,7 +264,7 @@
    },
    "body": {
     "edited": 189,
-    "sync_s": 1.376,
+    "sync_s": 1.625,
     "sync_exit": 0,
     "merged": 189,
     "warnings": [],
@@ -283,21 +279,21 @@
    }
   },
   "short": {
-   "init_s": 0.847,
-   "init_peak_mb": 20.3,
-   "sync_s": 0.03,
-   "verify_s": 0.035,
+   "init_s": 1.006,
+   "init_peak_mb": 20.0,
+   "sync_s": 0.034,
+   "verify_s": 0.039,
    "files": 437,
    "mirrored": 437,
    "unmirrored": {},
    "orig_bytes": 4388153,
    "mirror_bytes": 2356089,
-   "table_bytes": 3323005,
+   "table_bytes": 3322725,
    "not_smaller": [],
    "orig_lines": 142776,
-   "mirror_lines": 6362,
-   "longest_line": 34029,
-   "bytes_on_long_lines_pct": 76.3,
+   "mirror_lines": 15527,
+   "longest_line": 16500,
+   "bytes_on_long_lines_pct": 16.4,
    "tokens": {
     "orig": {
      "o200k": 1202336,
@@ -305,8 +301,8 @@
      "bytes": 4388153
     },
     "mirror": {
-     "o200k": 748494,
-     "cl100k": 744368,
+     "o200k": 744216,
+     "cl100k": 739882,
      "bytes": 2356089
     },
     "orig_nontest": {
@@ -315,21 +311,19 @@
      "bytes": 2503766
     },
     "mirror_nontest": {
-     "o200k": 340409,
-     "cl100k": 338253,
+     "o200k": 338002,
+     "cl100k": 335747,
      "bytes": 1091943
     }
    },
    "append": {
     "edited": 437,
-    "sync_s": 2.686,
+    "sync_s": 3.215,
     "sync_exit": 0,
     "merged": 437,
     "warnings": [],
     "lines_changed": {
-     "+2/-0": 138,
-     "+1/-0": 296,
-     "+2/-1": 3
+     "+2/-0": 437
     },
     "no_longer_gofmt": [],
     "build_vet_exit": 0,
@@ -337,7 +331,7 @@
    },
    "body": {
     "edited": 189,
-    "sync_s": 1.547,
+    "sync_s": 1.961,
     "sync_exit": 0,
     "merged": 189,
     "warnings": [],
@@ -356,20 +350,21 @@
    "orig": {
     "build_exit": 0,
     "vet_exit": 0,
-    "pass": 3041,
-    "fail": 6,
+    "pass": 3040,
+    "fail": 7,
     "skip": 24
    },
    "mirror": {
     "build_exit": 0,
     "vet_exit": 0,
-    "pass": 3041,
-    "fail": 6,
+    "pass": 3040,
+    "fail": 7,
     "skip": 24
    },
    "differ": {},
    "fail_in_both": [
     "github.com/caddyserver/caddy/v2/caddytest/integration:<package>",
+    "github.com/caddyserver/caddy/v2/caddytest/integration:TestACMEServerWithDefaults",
     "github.com/caddyserver/caddy/v2/caddytest/integration:TestProxyProtocolServerAndProxy",
     "github.com/caddyserver/caddy/v2/caddytest/integration:TestProxyProtocolServerAndProxy/h2-v1",
     "github.com/caddyserver/caddy/v2/caddytest/integration:TestProxyProtocolServerAndProxy/h2-v2",
@@ -381,21 +376,21 @@
  "fzf": {
   "commit": "1ae21f2e1d85d7a9f1065bb4f2ac1ab38df90c45",
   "plain": {
-   "init_s": 0.256,
-   "init_peak_mb": 48.2,
-   "sync_s": 0.015,
-   "verify_s": 0.013,
+   "init_s": 0.289,
+   "init_peak_mb": 48.5,
+   "sync_s": 0.016,
+   "verify_s": 0.014,
    "files": 92,
    "mirrored": 92,
    "unmirrored": {},
    "orig_bytes": 1048701,
    "mirror_bytes": 718517,
-   "table_bytes": 604938,
+   "table_bytes": 604746,
    "not_smaller": [],
    "orig_lines": 36534,
-   "mirror_lines": 427,
-   "longest_line": 175229,
-   "bytes_on_long_lines_pct": 92.4,
+   "mirror_lines": 2808,
+   "longest_line": 47163,
+   "bytes_on_long_lines_pct": 40.8,
    "tokens": {
     "orig": {
      "o200k": 323318,
@@ -403,8 +398,8 @@
      "bytes": 1048701
     },
     "mirror": {
-     "o200k": 226591,
-     "cl100k": 225436,
+     "o200k": 225864,
+     "cl100k": 224676,
      "bytes": 718517
     },
     "orig_nontest": {
@@ -413,8 +408,8 @@
      "bytes": 779071
     },
     "mirror_nontest": {
-     "o200k": 156693,
-     "cl100k": 155686,
+     "o200k": 156138,
+     "cl100k": 155109,
      "bytes": 523845
     },
     "nocomments": {
@@ -425,14 +420,12 @@
    },
    "append": {
     "edited": 92,
-    "sync_s": 0.652,
+    "sync_s": 0.743,
     "sync_exit": 0,
     "merged": 92,
     "warnings": [],
     "lines_changed": {
-     "+1/-0": 89,
-     "+2/-0": 2,
-     "+2/-1": 1
+     "+2/-0": 92
     },
     "no_longer_gofmt": [],
     "build_vet_exit": 0,
@@ -440,7 +433,7 @@
    },
    "body": {
     "edited": 20,
-    "sync_s": 0.365,
+    "sync_s": 0.427,
     "sync_exit": 0,
     "merged": 20,
     "warnings": [],
@@ -455,21 +448,21 @@
    }
   },
   "short": {
-   "init_s": 0.304,
-   "init_peak_mb": 48.2,
-   "sync_s": 0.015,
-   "verify_s": 0.014,
+   "init_s": 0.33,
+   "init_peak_mb": 48.5,
+   "sync_s": 0.019,
+   "verify_s": 0.016,
    "files": 92,
    "mirrored": 92,
    "unmirrored": {},
    "orig_bytes": 1048701,
    "mirror_bytes": 579896,
-   "table_bytes": 935342,
+   "table_bytes": 935150,
    "not_smaller": [],
    "orig_lines": 36534,
-   "mirror_lines": 505,
-   "longest_line": 111854,
-   "bytes_on_long_lines_pct": 88.0,
+   "mirror_lines": 2886,
+   "longest_line": 29904,
+   "bytes_on_long_lines_pct": 34.7,
    "tokens": {
     "orig": {
      "o200k": 323318,
@@ -477,8 +470,8 @@
      "bytes": 1048701
     },
     "mirror": {
-     "o200k": 220360,
-     "cl100k": 219638,
+     "o200k": 219665,
+     "cl100k": 218911,
      "bytes": 579896
     },
     "orig_nontest": {
@@ -487,21 +480,19 @@
      "bytes": 779071
     },
     "mirror_nontest": {
-     "o200k": 152140,
-     "cl100k": 151525,
+     "o200k": 151617,
+     "cl100k": 150981,
      "bytes": 409815
     }
    },
    "append": {
     "edited": 92,
-    "sync_s": 0.857,
+    "sync_s": 0.894,
     "sync_exit": 0,
     "merged": 92,
     "warnings": [],
     "lines_changed": {
-     "+1/-0": 89,
-     "+2/-0": 2,
-     "+2/-1": 1
+     "+2/-0": 92
     },
     "no_longer_gofmt": [],
     "build_vet_exit": 0,
@@ -509,7 +500,7 @@
    },
    "body": {
     "edited": 20,
-    "sync_s": 0.493,
+    "sync_s": 0.507,
     "sync_exit": 0,
     "merged": 20,
     "warnings": [],
