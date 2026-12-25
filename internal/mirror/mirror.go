@@ -15,6 +15,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/stgleb/laconic/plugin"
 )
@@ -54,7 +55,8 @@ type Repo struct {
 	Files   map[string]*Entry // keyed by slash-separated relative path
 
 	// Set by Sync.
-	Restored []string // originals rewritten from an edited mirror copy
+	Restored []string          // originals rewritten from an edited mirror copy
+	Rejected map[string]string // edited copies that were not applied, and why
 	Warnings []string
 }
 
@@ -72,8 +74,19 @@ func Root(dir string) (string, error) {
 }
 
 // Open loads the config and state of the repository at root. With create, a
-// missing laconic.json is written enabling every registered plugin.
+// missing laconic.json is written enabling every registered plugin. Without,
+// a repository that has neither laconic.json nor a mirror is an error.
 func Open(root string, create bool) (*Repo, error) {
+	return open(root, create, false)
+}
+
+// OpenDefault is Open for a repository that may never have been set up:
+// without a laconic.json the defaults apply, and none is written.
+func OpenDefault(root string) (*Repo, error) {
+	return open(root, false, true)
+}
+
+func open(root string, create, anyway bool) (*Repo, error) {
 	r := &Repo{Root: root, Files: map[string]*Entry{}}
 	var cfg Config
 	data, err := os.ReadFile(filepath.Join(root, ConfigFile))
@@ -84,13 +97,17 @@ func Open(root string, create bool) (*Repo, error) {
 		}
 	case !errors.Is(err, fs.ErrNotExist):
 		return nil, err
-	case !create:
-		return nil, fmt.Errorf("no %s in %s: run `laconic init` first", ConfigFile, root)
-	default:
+	case create:
 		cfg.Plugins = plugin.Names()
 		if err := writeJSON(filepath.Join(root, ConfigFile), cfg); err != nil {
 			return nil, err
 		}
+	default:
+		// Set up without a laconic.json, as the agent hooks do.
+		if _, err := os.Stat(r.statePath()); err != nil && !anyway {
+			return nil, fmt.Errorf("no %s in %s: run `laconic init` first", ConfigFile, root)
+		}
+		cfg.Plugins = plugin.Names()
 	}
 	r.Options = plugin.Options{ShortNames: cfg.ShortNames}
 	for _, name := range cfg.Plugins {
@@ -112,6 +129,98 @@ func Open(root string, create bool) (*Repo, error) {
 }
 
 func (r *Repo) statePath() string { return filepath.Join(r.Root, Dir, "state.json") }
+
+// format bumps when the minifier writes copies differently.
+const format = 2
+
+// stamp names what the copies in the mirror were made with: the minifier's
+// format and the settings. Copies made under another stamp are made again.
+func (r *Repo) stamp() string {
+	names := make([]string, len(r.Plugins))
+	for i, p := range r.Plugins {
+		names[i] = p.Name()
+	}
+	return fmt.Sprintf("%d %s %+v\n", format, strings.Join(names, ","), r.Options)
+}
+
+func (r *Repo) stampPath() string { return filepath.Join(r.Root, Dir, "format") }
+
+// Handles reports whether a plugin of the repository takes the file rel.
+func (r *Repo) Handles(rel string) bool { return r.pluginFor(rel) != nil }
+
+// Adopt makes an original of a mirror copy that has none: a new file that
+// was written where the copies are. The plugin lays it out if it can. Adopt
+// reports whether there was such a copy; Sync then makes its copy afresh.
+func (r *Repo) Adopt(rel string) (bool, error) {
+	orig := filepath.Join(r.Root, filepath.FromSlash(rel))
+	p := r.pluginFor(rel)
+	if _, err := os.Lstat(orig); err == nil || p == nil || r.Files[rel] != nil {
+		return false, nil
+	}
+	data, err := os.ReadFile(r.MirrorPath(rel))
+	if err != nil {
+		return false, nil
+	}
+	if f, ok := p.(plugin.Formatter); ok {
+		if laid, err := f.Format(data); err == nil {
+			data = laid
+		}
+	}
+	if err := os.MkdirAll(filepath.Dir(orig), 0o755); err != nil {
+		return false, err
+	}
+	return true, writeAtomic(orig, data)
+}
+
+// HasSources reports whether the repository holds any file a plugin handles.
+func (r *Repo) HasSources() (bool, error) {
+	rels, err := r.list()
+	if err != nil {
+		return false, err
+	}
+	for _, rel := range rels {
+		if r.pluginFor(rel) != nil {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+const (
+	lockStale = 2 * time.Minute // a lock this old was left by a process that died
+	lockWait  = 3 * time.Minute
+)
+
+// Lock takes the lock of the repository at root, waiting while another
+// laconic process holds it, and returns the function that lets go of it.
+// Hold it from before Open until after Sync.
+func Lock(root string) (unlock func(), err error) {
+	path := filepath.Join(root, Dir, "lock")
+	for start := time.Now(); ; time.Sleep(5 * time.Millisecond) {
+		// Each time round: the last holder may have taken the folder along.
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			return nil, err
+		}
+		err := os.Mkdir(path, 0o755)
+		if errors.Is(err, fs.ErrNotExist) {
+			continue
+		}
+		if err == nil {
+			return func() {
+				os.Remove(path)
+				os.Remove(filepath.Dir(path)) // if nothing was set up after all
+			}, nil
+		}
+		if !errors.Is(err, fs.ErrExist) {
+			return nil, err
+		}
+		if info, err := os.Stat(path); err == nil && time.Since(info.ModTime()) > lockStale {
+			os.Remove(path)
+		} else if time.Since(start) > lockWait {
+			return nil, errors.New("another laconic process holds " + path)
+		}
+	}
+}
 
 // MapPath is where the restore table of rel lives.
 func (r *Repo) MapPath(rel string) string {
@@ -184,8 +293,11 @@ func (r *Repo) sync(all bool) (changed int, err error) {
 	if err != nil {
 		return 0, err
 	}
+	if made, _ := os.ReadFile(r.stampPath()); len(r.Files) > 0 && string(made) != r.stamp() {
+		all = true // made by another version of the minifier, or under other settings
+	}
 	seen := map[string]bool{}
-	r.Restored, r.Warnings = nil, nil
+	r.Restored, r.Rejected, r.Warnings = nil, map[string]string{}, nil
 	for _, rel := range rels {
 		p := r.pluginFor(rel)
 		if p == nil {
@@ -246,6 +358,9 @@ func (r *Repo) sync(all bool) (changed int, err error) {
 	if err := os.WriteFile(filepath.Join(r.Root, Dir, ".gitignore"), []byte("*\n"), 0o644); err != nil {
 		return changed, err
 	}
+	if err := os.WriteFile(r.stampPath(), []byte(r.stamp()), 0o644); err != nil {
+		return changed, err
+	}
 	return changed, writeJSON(r.statePath(), r.Files)
 }
 
@@ -269,6 +384,10 @@ func (r *Repo) reject(rel string, edited []byte, why string) {
 	kept := filepath.Join(Dir, "rejected", filepath.FromSlash(rel))
 	os.MkdirAll(filepath.Dir(filepath.Join(r.Root, kept)), 0o755)
 	os.WriteFile(filepath.Join(r.Root, kept), edited, 0o644)
+	if r.Rejected == nil {
+		r.Rejected = map[string]string{}
+	}
+	r.Rejected[rel] = why
 	r.Warnings = append(r.Warnings, fmt.Sprintf("%s: edited mirror copy not applied (%s); saved as %s", rel, why, kept))
 }
 

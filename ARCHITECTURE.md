@@ -1,13 +1,16 @@
 # Architecture
 
 Laconic has three parts: a plugin contract, one plugin per language, and a
-mirror that applies plugins to a repository. A small CLI sits on top.
+mirror that applies plugins to a repository. A small CLI sits on top, and a
+Claude Code plugin calls the CLI from its hooks.
 
 ```
-cmd/laconic        CLI: init, sync, status, verify
+cmd/laconic        CLI: init, sync, status, verify, hook
 internal/mirror    walks the repo, owns .laconic/, decides which side is stale
+internal/hook      answers Claude Code hook events
 plugin             the Plugin interface, the registry, the restore-table format
 plugins/golang     the Go plugin: minify, restore, merge, short names
+claude             the Claude Code plugin: manifest, hooks, binary fetcher
 e2e                end-to-end tests against this repo's own source
 bench              benchmark against three outside projects
 ```
@@ -82,8 +85,10 @@ inside a string.
    comments that are directives.
 3. Write the kept tokens with a separator chosen per pair:
    - a line break around a directive;
-   - `;` where the scanner had inserted a semicolon, unless `)` or `}`
-     follows;
+   - where the scanner had inserted a semicolon, unless `)` or `}`
+     follows: a line break between top-level declarations and between the
+     entries of a top-level `import`, `const`, `var` or `type` group, and
+     `;` anywhere else;
    - one space where the two tokens would otherwise scan as something else
      (`a - -b`, `x < -y`, `return nil`);
    - nothing otherwise.
@@ -176,12 +181,16 @@ is left as it is. The steps below then see real names only.
 5. At the edges of an edit, a comment stays with the token it belongs to: the
    rest of a token's line is that token's, the lines above a token are the
    next token's. Deleting a function takes its doc comment along and leaves
-   the next function's alone. A blank line that was there is kept.
+   the next function's alone. A blank line that was there is kept. When
+   new tokens follow a token on its line, the comment that ended the line is
+   held back and written after them: `x := 1 // one` edited to `x := 3`
+   keeps `// one`.
 6. New tokens are written as typed. If the original was gofmt-formatted, gofmt
    runs over the result and only has work to do around the edit. If it was
    not, nothing is reformatted: a `;` between new statements becomes a line
    break at the indentation in force, except inside a `for`, `if` or `switch`
-   header.
+   header. A new `func`, `type`, `var` or `const` at the top level gets a
+   blank line above it.
 7. The result must format (first case) or scan and parse (second case), or
    Merge fails and the edit is rejected.
 8. With names in the table, the declarations of the result are compared
@@ -204,6 +213,8 @@ laconic.json               enabled plugins and settings (committed)
 .laconic/
   .gitignore               "*", so the folder ignores itself
   state.json               one entry per source file
+  format                   what the copies were made with: see Sync
+  lock                     held by the one process working on the mirror
   mirror/<same path>       the minified copy
   map/<same path>.map      its restore table
   rejected/<same path>     mirror edits that were not applied
@@ -243,8 +254,19 @@ replaced is handed to `Minify` as `prev` if it is intact. If Merge fails,
 the original is not touched and the copy is saved under `rejected/`.
 
 `init` rebuilds every copy from nothing, with no `prev`, even when nothing
-changed. That is what to run after the minifier or `laconic.json` changes;
-state records neither a minifier version nor the settings.
+changed. `Sync` does the same by itself when `.laconic/format` does not say
+what it would write there: the minifier's format number, the plugins and
+the settings. So a mirror made by an older build, or before `laconic.json`
+changed, is never served as it is.
+
+`laconic.json` is optional. `init` writes it; the hooks open the repository
+with `OpenDefault`, which uses the file if it is there and the defaults if
+not, and writes nothing outside `.laconic/`.
+
+`Lock` makes `.laconic/lock` as a directory, which only one process can do,
+and removes it when the work is done. `init`, `sync` and every hook that
+syncs hold it. A waiter polls, and takes over a lock older than two minutes,
+left by a process that died.
 
 All writes go through a temporary file and a rename.
 
@@ -253,6 +275,54 @@ All writes go through a temporary file and a rename.
 `Verify` reports every file whose original no longer matches its recorded
 hash, and every mirrored file whose copy and table do not restore to the
 original.
+
+## The Claude Code plugin
+
+`claude/` is the plugin as Claude Code installs it, and
+`.claude-plugin/marketplace.json` at the root offers it. It holds no logic:
+`hooks/hooks.json` sends three events to `scripts/laconic hook <event>`,
+and that script runs the binary, fetching it on first use (the release
+build for the machine, checked against the release's `checksums.txt`, or
+`go install` of the same version). `internal/hook` does the work.
+
+```
+SessionStart              sync; tell the agent how files are served
+PreToolUse   Read         sync; point the call at the mirror copy
+PreToolUse   Write        refuse it for a file that has a mirror copy
+PostToolUse  Edit, Write  of a copy: merge it into the original, or say why not
+                          of an original: rebuild its copy
+PostToolUse  Glob         take .laconic/ out of the result
+```
+
+The agent reads a file by its real path and edits the copy by the copy's
+path. That split is forced by how Claude Code checks an `Edit`, as observed
+in version 2.1.358:
+
+- The `Edit` tool checks the call as the model wrote it before any hook
+  runs: `old_string` must be in the file (seen with every model tried), and
+  the file must have been read (seen with Haiku 4.5). A hook that rewrites
+  the path or the strings comes too late, since the agent's `old_string` is
+  text of the copy and is not in the original.
+- A `Read` whose path a hook rewrote counts as a read of the rewritten
+  path. So after a redirected `Read` the copy is what the agent may edit,
+  and the note sent with each `Read` gives its path.
+- Replacing what `Read` returned, with a `PostToolUse` hook, leaves the
+  original as the file that was read, and an `Edit` with the copy's text
+  then fails the second check.
+
+Other points:
+
+- A hook does nothing outside a git work tree, in a repository with no file
+  a plugin handles, or with `LACONIC_OFF` set.
+- A redirected `Read` carries no permission decision, so the user's own
+  rules still decide whether it runs.
+- A file written at a copy's path that has no original becomes one: the
+  plugin's `Format` lays it out (gofmt for Go) and `Sync` makes its copy.
+- An edit that `Sync` rejects is reported with `decision: block`, which
+  shows the reason to the agent. By then the copy is rebuilt from the
+  original.
+- A failing hook exits 1, which Claude Code treats as "carry on": a broken
+  laconic never blocks a tool call.
 
 ## Tests
 
@@ -265,24 +335,43 @@ original.
   without short names, checking exact restore, an unchanged syntax tree, an
   identity merge, and that a copy made again with its own table is the same.
 - `internal/mirror`: sync in every row of the table above, lost tables,
-  deletions, and the same with short names on.
+  deletions, and the same with short names on; a rebuild after the format
+  or the settings changed; the lock.
+- `internal/hook`: each event with input as Claude Code sends it, in a
+  temporary git repository.
 - `e2e`: builds the binary and runs it on a copy of this repository. It
   checks that every one of our files is mirrored without comments, that the
   minified copy builds, vets and passes its own unit tests in place of the
   originals, that edits travel both ways, and that short names make the
-  mirror smaller and carry an edit back under the real name.
+  mirror smaller and carry an edit back under the real name. It also runs
+  the hook command, checks that the plugin's files agree with each other,
+  and runs the fetcher script against a release folder on disk, with a
+  right and a wrong checksum.
+
+Not in the test suite: an agent. The plugin was run by hand in headless
+Claude Code sessions; README.md says on what.
 
 ## Known limits
 
-- **Agent integration is not built.** The plan is Claude Code hooks that
-  replace the output of `Read` with the minified text and merge `Edit`
-  results back. The hook behavior this relies on has not been tested.
+- **The agent integration is lightly tried.** Three models, one small
+  project, one version of Claude Code. It leans on hook behaviour that is
+  observed, not documented: when `Edit` checks its input, and that a
+  redirected `Read` counts for the copy.
+- **The copy's path shows.** Prompts, diffs and the agent's own messages
+  name `.laconic/mirror/...`, and permission rules written for source paths
+  do not apply to it.
+- **The fetcher needs a release.** The plugin's script downloads the version
+  named in `claude/.claude-plugin/plugin.json`; until that tag is pushed
+  and built there is nothing to fetch and nothing for `go install` to build.
 - **Token savings as Claude counts them are measured on one repository**
-  (this one, Claude Opus 5.6): 22.5% fewer tokens, 24.2% with short names.
+  (this one, Claude Opus 5.6): 22.5% fewer tokens, 24.2% with short names,
+  both counted before copies were split into one declaration to a line.
   The three projects in `bench/` are counted with an OpenAI tokenizer.
-- **Mirror copies are a few very long lines.** In the `bench/` projects 82%
-  to 92% of mirror bytes sit on lines longer than 2,000 bytes. Tools that
-  read by line range or cut long lines have not been tried on them.
+- **A long function is a long line.** A line of a mirror copy is a whole
+  top-level declaration; in the `bench/` projects the longest is 47 KB and
+  13% to 41% of mirror bytes sit on lines longer than 2,000 bytes. Claude
+  Code's `Read` returned a 21 KB line whole, and for a 175 KB line only a
+  notice that the view was partial. Nothing between those sizes was tried.
 - **Short names give up a check.** A name is short only in the file that
   declares it, so such copies do not compile, and the test that builds and
   runs the mirror in place of the originals covers copies without them.
@@ -296,6 +385,7 @@ original.
 - **Merge alignment is quadratic** in the size of the edited region and
   gives up above about 16 million token pairs, treating the whole region as
   rewritten; comments inside it are then lost.
-- **Concurrency.** `state.json` is one file with no lock; two `sync` runs at
-  once can lose each other's updates.
+- **The lock is local.** It keeps laconic's own processes apart. An editor
+  or a formatter can still change an original while a merge is being
+  written.
 - **Windows line endings** are not supported.

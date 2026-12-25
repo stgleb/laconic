@@ -1,0 +1,69 @@
+#!/bin/sh
+# Runs the laconic binary for the Claude Code plugin.
+#
+# The binary is fetched on first use and kept under the user's cache folder:
+# the release build for this machine, or, where there is none, a build from
+# source with the Go toolchain. LACONIC_BIN names a binary to run instead,
+# and LACONIC_RELEASES another place to fetch release builds from.
+set -u
+
+version=0.1.0
+repo=stgleb/laconic
+
+if [ -n "${LACONIC_BIN:-}" ]; then
+	exec "$LACONIC_BIN" "$@"
+fi
+
+dir=${XDG_CACHE_HOME:-$HOME/.cache}/laconic
+bin=$dir/laconic-$version
+
+sha256() {
+	if command -v sha256sum >/dev/null 2>&1; then
+		sha256sum "$1" | cut -d' ' -f1
+	else
+		shasum -a 256 "$1" | cut -d' ' -f1
+	fi
+}
+
+# download gets the release build and checks it against the release's list.
+download() {
+	command -v curl >/dev/null 2>&1 || return 1
+	os=$(uname -s | tr '[:upper:]' '[:lower:]')
+	arch=$(uname -m)
+	case $arch in
+	x86_64) arch=amd64 ;;
+	aarch64) arch=arm64 ;;
+	esac
+	name=laconic_${os}_$arch
+	base=${LACONIC_RELEASES:-https://github.com/$repo/releases/download}/v$version
+	tmp=$dir/.download-$$
+	curl -fsSL --retry 2 -o "$tmp" "$base/$name" 2>/dev/null &&
+		want=$(curl -fsSL --retry 2 "$base/checksums.txt" 2>/dev/null | awk -v f="$name" '$2 == f { print $1 }') &&
+		[ -n "$want" ] && [ "$(sha256 "$tmp")" = "$want" ] &&
+		chmod +x "$tmp" && mv "$tmp" "$bin" && return 0
+	rm -f "$tmp"
+	return 1
+}
+
+# build compiles the same version from source.
+build() {
+	command -v go >/dev/null 2>&1 || return 1
+	tmp=$dir/.build-$$
+	GOBIN=$tmp GOFLAGS= go install "github.com/$repo/cmd/laconic@v$version" >/dev/null 2>&1 &&
+		mv "$tmp/laconic" "$bin" && rmdir "$tmp" && return 0
+	rm -rf "$tmp"
+	return 1
+}
+
+if [ ! -x "$bin" ]; then
+	mkdir -p "$dir" 2>/dev/null
+	if ! download && ! build; then
+		# Without the binary the plugin does nothing, and the session goes
+		# on as if it were not installed.
+		if [ "${1:-}" = hook ] && [ "${2:-}" = session-start ]; then
+			printf '%s\n' '{"systemMessage":"laconic: no binary could be downloaded or built for this machine, so the plugin is inactive. It needs a release build for this platform or Go 1.25 or later."}'
+		fi
+		exit 0
+	fi
+fi
+exec "$bin" "$@"

@@ -1,0 +1,18 @@
+{
+  "name": "laconic",
+  "version": "0.1.0",
+  "description": "Serves Go source files to the agent in compact form, to spend fewer tokens, and merges its edits back into the real files.",
+  "repository": "https://github.com/stgleb/laconic",
+  "author": {
+    "name": "stgleb"
+  },
+  "network": {
+    "hosts": [
+      "github.com",
+      "release-assets.githubusercontent.com",
+      "objects.githubusercontent.com",
+      "proxy.golang.org",
+      "sum.golang.org"
+    ]
+  }
+}

@@ -2,8 +2,10 @@
 //
 // Minify writes the file's tokens with as little between them as the scanner
 // allows: no indentation, no comments, and a semicolon where a line break
-// ended a statement. Compiler directives are kept. Everything left out goes
-// into a restore table, so the original comes back byte for byte.
+// ended a statement. Each top-level declaration starts a line of its own,
+// and so does each one in a top-level group. Compiler directives are kept.
+// Everything left out goes into a restore table, so the original comes back
+// byte for byte.
 package golang
 
 import (
@@ -11,6 +13,7 @@ import (
 	"errors"
 	"fmt"
 	"go/ast"
+	"go/format"
 	"go/parser"
 	"go/scanner"
 	"go/token"
@@ -30,6 +33,9 @@ func (Plugin) Name() string { return "go" }
 func (Plugin) Match(rel string) bool { return strings.HasSuffix(rel, ".go") }
 
 func (Plugin) Restore(min, table []byte) ([]byte, error) { return plugin.ApplyTable(min, table) }
+
+// Format lays src out as gofmt does.
+func (Plugin) Format(src []byte) ([]byte, error) { return format.Source(src) }
 
 type tok struct {
 	kind token.Token
@@ -165,6 +171,7 @@ func (Plugin) Minify(src, prev []byte, opt plugin.Options) (min, table []byte, e
 	}
 	wrote := make([]tok, len(kept)) // the tokens as the copy spells them
 	end := 0                        // offset in src just past the previous kept token
+	var open []token.Token          // the brackets t is inside of, outermost first
 	put := func(sep string, gap []byte) {
 		if sep != string(gap) {
 			splices = append(splices, plugin.Splice{Off: len(out), Del: len(sep), Ins: gap})
@@ -183,9 +190,13 @@ func (Plugin) Minify(src, prev []byte, opt plugin.Options) (min, table []byte, e
 			if before := kept[i-1].text; !ownLine(t) && (strings.HasPrefix(before, "//go:build") || strings.Contains(before, "+build")) {
 				sep = "\n\n" // a build constraint needs a blank line after it
 			}
-		case t.semi:
-			if t.text != ")" && t.text != "}" {
-				sep = ";"
+		case t.semi && t.kind != token.RPAREN && t.kind != token.RBRACE:
+			sep = ";"
+			if len(open) == 0 || len(open) == 1 && open[0] == token.LPAREN {
+				// Between declarations at the top level, or in a
+				// group there: a line break costs the same and
+				// keeps lines to one declaration each.
+				sep = "\n"
 			}
 		case needSpace(wrote[i-1].text, w.text):
 			sep = " "
@@ -200,6 +211,14 @@ func (Plugin) Minify(src, prev []byte, opt plugin.Options) (min, table []byte, e
 		out = append(out, w.text...)
 		wrote[i] = w
 		end = t.end()
+		switch t.kind {
+		case token.LPAREN, token.LBRACK, token.LBRACE:
+			open = append(open, t.kind)
+		case token.RPAREN, token.RBRACK, token.RBRACE:
+			if len(open) > 0 {
+				open = open[:len(open)-1]
+			}
+		}
 	}
 	if len(kept) > 0 {
 		put("\n", src[end:])

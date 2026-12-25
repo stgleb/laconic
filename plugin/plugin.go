@@ -39,6 +39,12 @@ type Plugin interface {
 	Merge(orig, edited, table []byte) ([]byte, error)
 }
 
+// Formatter is a Plugin that can lay out source written without care for
+// layout, such as a new file an agent wrote in the compact style.
+type Formatter interface {
+	Format(src []byte) ([]byte, error)
+}
+
 var (
 	mu       sync.RWMutex
 	registry = map[string]Plugin{}

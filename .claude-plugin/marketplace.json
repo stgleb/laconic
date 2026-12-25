@@ -1,0 +1,16 @@
+{
+  "name": "laconic",
+  "owner": {
+    "name": "stgleb"
+  },
+  "metadata": {
+    "description": "laconic: compact copies of source files for coding agents."
+  },
+  "plugins": [
+    {
+      "name": "laconic",
+      "source": "./claude",
+      "description": "Serves Go source files to the agent in compact form, to spend fewer tokens, and merges its edits back into the real files."
+    }
+  ]
+}

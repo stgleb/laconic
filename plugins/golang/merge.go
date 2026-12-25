@@ -69,7 +69,10 @@ func (Plugin) Merge(orig, edited, table []byte) ([]byte, error) {
 	}
 
 	var out []byte
-	depth, header, headerDepth := 0, false, 0
+	depth, braces, header, headerDepth := 0, 0, false, 0
+	// carry is the comment that ended the line of the last kept token,
+	// held back while new tokens make that line longer.
+	carry := ""
 	for j := 0; j <= len(e); j++ {
 		// The tokens on either side of this gap, as indexes into o: -1 is
 		// the start of the file, len(o) the end, none means a new token.
@@ -89,24 +92,38 @@ func (Plugin) Merge(orig, edited, table []byte) ([]byte, error) {
 		switch {
 		case a != none && b == a+1:
 			out = append(out, oGap[b]...)
+			carry = ""
 		default:
 			breaks := strings.ContainsAny(typed, ";\n")
+			ends := breaks || j == len(e) || e[j].text == "}" // a statement ends here
 			var tail, lead string
-			if a == -1 {
+			switch {
+			case a == -1:
 				tail = oGap[0] // a file's opening comment stays on top
-			} else if a != none && (breaks || j == len(e) || e[j].text == "}") {
+			case a != none:
 				// What followed the token on its line. The tokens
 				// between it and the line's end are all gone.
 				stop := b
 				if b == none {
 					stop = len(o)
 				}
-				for k := a + 1; k <= stop && tail == ""; k++ {
+				rest := ""
+				for k := a + 1; k <= stop && rest == ""; k++ {
 					if k > a+1 && kept[k-1] {
 						break
 					}
-					tail, _ = splitGap(oGap[k])
+					rest, _ = splitGap(oGap[k])
 				}
+				if ends {
+					tail = rest
+				} else {
+					carry = rest // new tokens follow on the same line
+				}
+			case ends:
+				tail, carry = carry, ""
+			}
+			if b != none {
+				carry = ""
 			}
 			if b != none && b > 0 && (breaks || j == 0 || e[j-1].text == "{") {
 				_, lead = splitGap(oGap[b])
@@ -121,7 +138,9 @@ func (Plugin) Merge(orig, edited, table []byte) ([]byte, error) {
 			case tail == "" && lead == "":
 				// Keep a blank line that was here before the edit.
 				blank := breaks && (a >= 0 && strings.Contains(oGap[a+1], "\n\n") ||
-					b > 0 && b < len(o) && strings.Contains(oGap[b], "\n\n"))
+					b > 0 && b < len(o) && strings.Contains(oGap[b], "\n\n") ||
+					// A new declaration at the top level is set apart.
+					b == none && depth == 0 && braces == 0 && j > 0 && declares(e[j].kind))
 				switch {
 				case j < len(e) && e[j].kind == token.COMMENT && strings.Contains(typed, ";") && !strings.Contains(typed, "\n"):
 					// A comment typed after a semicolon opens the next
@@ -157,9 +176,12 @@ func (Plugin) Merge(orig, edited, table []byte) ([]byte, error) {
 		case ")", "]":
 			depth--
 		case "{":
+			braces++
 			if header && depth == headerDepth {
 				header = false
 			}
+		case "}":
+			braces--
 		}
 		out = append(out, e[j].text...)
 	}
@@ -177,6 +199,12 @@ func (Plugin) Merge(orig, edited, table []byte) ([]byte, error) {
 		return nil, errors.New("edited source does not parse")
 	}
 	return out, nil
+}
+
+// declares reports whether a token of this kind opens a declaration that
+// gofmt-formatted code sets apart with a blank line at the top level.
+func declares(kind token.Token) bool {
+	return kind == token.FUNC || kind == token.TYPE || kind == token.VAR || kind == token.CONST
 }
 
 // cutNames removes the names line from an edited copy, wherever the edit

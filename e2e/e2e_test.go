@@ -4,12 +4,17 @@ package e2e
 
 import (
 	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
 	"go/scanner"
 	"go/token"
 	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -291,4 +296,166 @@ func TestShortNames(t *testing.T) {
 		t.Errorf("%s no longer has %s: %q", rel, pairs[1], next)
 	}
 	mustRun(t, root, "verify")
+}
+
+// The hook command, as Claude Code runs it: the event comes in on standard
+// input and the answer goes out as JSON.
+func TestHookCommand(t *testing.T) {
+	root, _ := copyRepo(t)
+	if out, err := exec.Command("git", "-C", root, "init", "-q").CombinedOutput(); err != nil {
+		t.Fatalf("git init: %v\n%s", err, out)
+	}
+	hook := func(event, in string) (string, int) {
+		cmd := exec.Command(bin, "hook", event)
+		cmd.Dir = root
+		cmd.Env = append(os.Environ(), "CLAUDE_PROJECT_DIR="+root, "LACONIC_OFF=")
+		cmd.Stdin = strings.NewReader(in)
+		out, _ := cmd.Output()
+		return string(out), cmd.ProcessState.ExitCode()
+	}
+	out, code := hook("session-start", `{"cwd":"`+root+`","source":"startup"}`)
+	if code != 0 || !strings.Contains(out, `"hookEventName":"SessionStart"`) {
+		t.Fatalf("session-start: exit %d, %q", code, out)
+	}
+	if _, err := os.Stat(filepath.Join(root, "laconic.json")); err == nil {
+		t.Error("the hook wrote laconic.json")
+	}
+	mustRun(t, root, "verify")
+
+	const rel = "plugin/plugin.go"
+	copy := filepath.Join(root, ".laconic", "mirror", rel)
+	out, code = hook("pre-tool-use", `{"tool_name":"Read","tool_input":{"file_path":"`+filepath.Join(root, rel)+`"}}`)
+	if code != 0 || !strings.Contains(out, `"file_path":"`+copy+`"`) {
+		t.Fatalf("pre-tool-use: exit %d, %q", code, out)
+	}
+
+	// An edit of the copy, as the Edit tool leaves it, reaches the original.
+	min := read(t, copy)
+	os.WriteFile(copy, append(bytes.TrimRight(min, "\n"), "\nfunc hooked()int{return 1}\n"...), 0o644)
+	out, code = hook("post-tool-use", `{"tool_name":"Edit","tool_input":{"file_path":"`+copy+`"}}`)
+	if code != 0 || !strings.Contains(out, "Applied to "+rel) {
+		t.Fatalf("post-tool-use: exit %d, %q", code, out)
+	}
+	if !bytes.Contains(read(t, root, rel), []byte("\n\nfunc hooked() int { return 1 }\n")) {
+		t.Errorf("the original lacks the new function:\n%s", read(t, root, rel))
+	}
+	mustRun(t, root, "verify")
+
+	if _, code := hook("no-such-event", `{}`); code == 0 {
+		t.Error("an unknown event was accepted")
+	}
+}
+
+// The Claude Code plugin in ../claude: its files parse, agree on a version
+// and call only hook events the binary knows.
+func TestPluginFiles(t *testing.T) {
+	load := func(v any, parts ...string) {
+		t.Helper()
+		if err := json.Unmarshal(read(t, parts...), v); err != nil {
+			t.Fatalf("%s: %v", filepath.Join(parts...), err)
+		}
+	}
+	var market struct {
+		Name    string
+		Plugins []struct{ Name, Source string }
+	}
+	load(&market, "..", ".claude-plugin", "marketplace.json")
+	if len(market.Plugins) != 1 || market.Plugins[0].Name != "laconic" || market.Plugins[0].Source != "./claude" {
+		t.Fatalf("marketplace.json: %+v", market)
+	}
+	var manifest struct{ Name, Version string }
+	load(&manifest, "..", "claude", ".claude-plugin", "plugin.json")
+	wrapper := string(read(t, "..", "claude", "scripts", "laconic"))
+	if manifest.Name != "laconic" || manifest.Version == "" || !strings.Contains(wrapper, "\nversion="+manifest.Version+"\n") {
+		t.Errorf("plugin.json says version %q; scripts/laconic does not", manifest.Version)
+	}
+	var hooks struct {
+		Hooks map[string][]struct {
+			Matcher string
+			Hooks   []struct{ Type, Command string }
+		}
+	}
+	load(&hooks, "..", "claude", "hooks", "hooks.json")
+	events := map[string]string{"SessionStart": "session-start", "PreToolUse": "pre-tool-use", "PostToolUse": "post-tool-use"}
+	if len(hooks.Hooks) != len(events) {
+		t.Errorf("hooks.json has %d events, want %d", len(hooks.Hooks), len(events))
+	}
+	for event, groups := range hooks.Hooks {
+		for _, g := range groups {
+			for _, h := range g.Hooks {
+				if want := `"${CLAUDE_PLUGIN_ROOT}/scripts/laconic" hook ` + events[event]; h.Type != "command" || h.Command != want {
+					t.Errorf("%s runs %q, want %q", event, h.Command, want)
+				}
+			}
+		}
+	}
+}
+
+// The plugin's wrapper runs the binary it is given, and without any binary
+// it lets the session go on.
+func TestPluginWrapper(t *testing.T) {
+	wrapper, _ := filepath.Abs(filepath.Join("..", "claude", "scripts", "laconic"))
+	root, _ := copyRepo(t)
+	cmd := exec.Command(wrapper, "-C", root, "init")
+	cmd.Env = append(os.Environ(), "LACONIC_BIN="+bin)
+	if out, err := cmd.CombinedOutput(); err != nil || !strings.Contains(string(out), "served unchanged: 0 file(s)") {
+		t.Fatalf("wrapper with LACONIC_BIN: %v\n%s", err, out)
+	}
+	// Nothing to download with and nothing to build with.
+	cmd = exec.Command(wrapper, "hook", "session-start")
+	cmd.Env = []string{"PATH=" + t.TempDir(), "HOME=" + t.TempDir()}
+	cmd.Stdin = strings.NewReader(`{}`)
+	out, err := cmd.Output()
+	if err != nil || !strings.Contains(string(out), `"systemMessage"`) || !json.Valid(out) {
+		t.Errorf("wrapper without a binary: %v, %q", err, out)
+	}
+	cmd = exec.Command(wrapper, "hook", "pre-tool-use")
+	cmd.Env = []string{"PATH=" + t.TempDir(), "HOME=" + t.TempDir()}
+	if out, err := cmd.Output(); err != nil || len(out) != 0 {
+		t.Errorf("wrapper without a binary, another event: %v, %q", err, out)
+	}
+}
+
+// Without LACONIC_BIN the wrapper fetches the release build for this
+// machine, checks it against the release's checksums, and keeps it.
+func TestPluginWrapperDownloads(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the wrapper is a POSIX shell script")
+	}
+	wrapper, _ := filepath.Abs(filepath.Join("..", "claude", "scripts", "laconic"))
+	version := regexp.MustCompile(`(?m)^version=(.*)$`).FindSubmatch(read(t, wrapper))[1]
+	name := "laconic_" + runtime.GOOS + "_" + runtime.GOARCH
+	data := read(t, bin)
+
+	// A PATH with what the wrapper needs, and no Go toolchain to fall back on.
+	tools := t.TempDir()
+	for _, tool := range []string{"sh", "curl", "uname", "tr", "awk", "cut", "sha256sum", "shasum", "chmod", "mv", "rm", "mkdir", "rmdir"} {
+		if path, err := exec.LookPath(tool); err == nil {
+			os.Symlink(path, filepath.Join(tools, tool))
+		}
+	}
+	run := func(release, sum string) (string, string) {
+		dir := filepath.Join(release, "v"+string(version))
+		os.MkdirAll(dir, 0o755)
+		os.WriteFile(filepath.Join(dir, name), data, 0o755)
+		os.WriteFile(filepath.Join(dir, "checksums.txt"), []byte(sum+"  "+name+"\n"), 0o644)
+		cache := t.TempDir()
+		cmd := exec.Command(wrapper, "hook", "session-start")
+		cmd.Env = []string{"PATH=" + tools, "HOME=" + t.TempDir(), "XDG_CACHE_HOME=" + cache, "LACONIC_RELEASES=file://" + release, "LACONIC_OFF=1"}
+		cmd.Stdin = strings.NewReader(`{}`)
+		out, err := cmd.Output()
+		if err != nil {
+			t.Fatalf("wrapper: %v", err)
+		}
+		return string(out), filepath.Join(cache, "laconic", "laconic-"+string(version))
+	}
+	sum := sha256.Sum256(data)
+	out, kept := run(t.TempDir(), hex.EncodeToString(sum[:]))
+	if got, err := os.ReadFile(kept); err != nil || !bytes.Equal(got, data) || out != "" {
+		t.Errorf("a good download was not kept and run: %v, output %q", err, out)
+	}
+	out, kept = run(t.TempDir(), strings.Repeat("0", 64))
+	if _, err := os.Stat(kept); err == nil || !strings.Contains(out, "systemMessage") {
+		t.Errorf("a download with the wrong checksum was kept; output %q", out)
+	}
 }

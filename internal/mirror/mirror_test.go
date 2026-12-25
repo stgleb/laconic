@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	_ "github.com/stgleb/laconic/plugins/golang"
 )
@@ -50,10 +51,10 @@ func TestSyncAndVerify(t *testing.T) {
 		r.Files["c.go"].Status != Passthrough || r.Files["notes.txt"] != nil {
 		t.Fatalf("statuses: %+v", r.Files)
 	}
-	if got := read(t, r.MirrorPath("a/a.go")); got != "package a;func F()int{return 1}\n" {
+	if got := read(t, r.MirrorPath("a/a.go")); got != "package a\nfunc F()int{return 1}\n" {
 		t.Fatalf("mirror: %q", got)
 	}
-	if got := read(t, r.MirrorPath("b.go")); got != "package b;func G(){}\n" {
+	if got := read(t, r.MirrorPath("b.go")); got != "package b\nfunc G(){}\n" {
 		t.Fatalf("mirror: %q", got)
 	}
 	if _, err := os.Stat(r.MirrorPath("c.go")); err == nil {
@@ -147,7 +148,7 @@ func TestSyncShortNames(t *testing.T) {
 	}
 	r.Sync()
 	orig, copy := filepath.Join(root, "a.go"), r.MirrorPath("a.go")
-	const body = "package p;func F(values[]int)int{a:=0;for _,v:=range values{a+=v};if a>9{a=9};return a}\n"
+	const body = "package p\nfunc F(values[]int)int{a:=0;for _,v:=range values{a+=v};if a>9{a=9};return a}\n"
 	if got := read(t, copy); got != "//laconic:names a=total\n"+body {
 		t.Fatalf("mirror: %q", got)
 	}
@@ -189,5 +190,124 @@ func TestSyncShortNames(t *testing.T) {
 	rejected := filepath.Join(root, Dir, "rejected", "a.go")
 	if read(t, orig) != before || len(r.Restored) != 0 || len(r.Warnings) != 1 || !strings.Contains(r.Warnings[0], "restore table") || read(t, rejected) != edited || len(r.Verify()) != 0 {
 		t.Fatalf("restored %v, warnings %v", r.Restored, r.Warnings)
+	}
+}
+
+// A repository set up without laconic.json runs on the defaults, and nothing
+// is written at its root.
+func TestOpenDefault(t *testing.T) {
+	root := t.TempDir()
+	write(t, root, "a.go", clean)
+	r, err := OpenDefault(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n, err := r.Sync(); err != nil || n != 1 || r.Files["a.go"].Status != Mirrored {
+		t.Fatalf("Sync = %d, %v, %+v", n, err, r.Files)
+	}
+	if _, err := os.Stat(filepath.Join(root, ConfigFile)); err == nil {
+		t.Error("laconic.json was written")
+	}
+	// Later commands find it set up.
+	if r, err = Open(root, false); err != nil || r.Files["a.go"] == nil {
+		t.Fatalf("Open after a default setup: %v", err)
+	}
+	// A laconic.json that is there is the one used.
+	write(t, root, ConfigFile, `{"plugins":["go"],"shortNames":true}`)
+	if r, err = OpenDefault(root); err != nil || !r.Options.ShortNames {
+		t.Fatalf("OpenDefault with a config: %v, %+v", err, r)
+	}
+}
+
+func TestHasSources(t *testing.T) {
+	root := t.TempDir()
+	write(t, root, "notes.txt", "hi")
+	r, err := OpenDefault(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if has, err := r.HasSources(); err != nil || has {
+		t.Fatalf("HasSources without Go files = %v, %v", has, err)
+	}
+	write(t, root, "x/a.go", clean)
+	if has, err := r.HasSources(); err != nil || !has {
+		t.Fatalf("HasSources with a Go file = %v, %v", has, err)
+	}
+}
+
+// Copies made by another version of the minifier, or under other settings,
+// are made again by the next Sync.
+func TestSyncRebuildsAfterFormatChange(t *testing.T) {
+	root := t.TempDir()
+	write(t, root, "a.go", clean)
+	write(t, root, "b.go", clean)
+	r, _ := Open(root, true)
+	if n, err := r.Sync(); err != nil || n != 2 {
+		t.Fatalf("Sync = %d, %v", n, err)
+	}
+	if n, _ := r.Sync(); n != 0 {
+		t.Fatalf("second Sync = %d", n)
+	}
+	stamp := filepath.Join(root, Dir, "format")
+	current := read(t, stamp)
+	write(t, root, filepath.Join(Dir, "format"), "an earlier one\n")
+	if n, err := r.Sync(); err != nil || n != 2 {
+		t.Fatalf("Sync after a format change = %d, %v", n, err)
+	}
+	if read(t, stamp) != current {
+		t.Errorf("stamp = %q, want %q", read(t, stamp), current)
+	}
+	// A mirror from before there was a stamp.
+	os.Remove(stamp)
+	if n, err := r.Sync(); err != nil || n != 2 {
+		t.Fatalf("Sync without a stamp = %d, %v", n, err)
+	}
+	write(t, root, ConfigFile, `{"plugins":["go"],"shortNames":true}`)
+	r, _ = Open(root, false)
+	if n, err := r.Sync(); err != nil || n != 2 {
+		t.Fatalf("Sync after a settings change = %d, %v", n, err)
+	}
+}
+
+func TestLock(t *testing.T) {
+	root := t.TempDir()
+	unlock, err := Lock(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := make(chan func())
+	go func() {
+		second, err := Lock(root)
+		if err != nil {
+			t.Error(err)
+		}
+		got <- second
+	}()
+	select {
+	case <-got:
+		t.Fatal("the lock was given out twice")
+	case <-time.After(50 * time.Millisecond):
+	}
+	unlock()
+	select {
+	case second := <-got:
+		second()
+	case <-time.After(2 * time.Second):
+		t.Fatal("the lock was not passed on")
+	}
+	// A lock left behind by a process that died is taken over.
+	lock := filepath.Join(root, Dir, "lock")
+	if err := os.MkdirAll(lock, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	old := time.Now().Add(-time.Hour)
+	os.Chtimes(lock, old, old)
+	if unlock, err = Lock(root); err != nil {
+		t.Fatal(err)
+	}
+	unlock()
+	// Taking the lock leaves nothing behind in a repository never set up.
+	if _, err := os.Stat(filepath.Join(root, Dir)); err == nil {
+		t.Error("an empty " + Dir + " was left behind")
 	}
 }

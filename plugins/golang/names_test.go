@@ -40,22 +40,22 @@ func TestShortNames(t *testing.T) {
 	cases := []struct{ name, src, want string }{
 		{"only a name that pays for its table entry",
 			sumBase,
-			"//laconic:names a=total\npackage p;func sum(values[]int)int{a:=0;for _,value:=range values{a+=value};if a>100{a=100};return a+len(values)}\n"},
+			"//laconic:names a=total\npackage p\nfunc sum(values[]int)int{a:=0;for _,value:=range values{a+=value};if a>100{a=100};return a+len(values)}\n"},
 		{"most used first, exported names in capitals",
 			"package p\n\ntype Config struct{ Name string }\n\nfunc Load(c Config) Config {\n\tc.Name = c.Name + c.Name + c.Name\n\treturn Config{Name: c.Name}\n}\n",
-			"//laconic:names A=Name B=Config\npackage p;type B struct{A string};func Load(c B)B{c.A=c.A+c.A+c.A;return B{A:c.A}}\n"},
+			"//laconic:names A=Name B=Config\npackage p\ntype B struct{A string}\nfunc Load(c B)B{c.A=c.A+c.A+c.A;return B{A:c.A}}\n"},
 		{"built-ins, the package name, imports and names from elsewhere stay",
 			"package strs\n\nimport (\n\t\"strings\"\n\tstr \"strconv\"\n)\n\nfunc join(parts []string) string {\n\tstrs := strings.Join(parts, \",\") + strings.Join(parts, \";\") + strings.Join(parts, \"|\") + strings.Join(parts, \"/\")\n\treturn strs + str.Itoa(len(parts)) + str.Itoa(len(parts)) + str.Itoa(len(parts)) + str.Itoa(len(parts))\n}\n",
-			"//laconic:names a=parts\npackage strs;import(\"strings\";str\"strconv\");func join(a[]string)string{strs:=strings.Join(a,\",\")+strings.Join(a,\";\")+strings.Join(a,\"|\")+strings.Join(a,\"/\");return strs+str.Itoa(len(a))+str.Itoa(len(a))+str.Itoa(len(a))+str.Itoa(len(a))}\n"},
+			"//laconic:names a=parts\npackage strs\nimport(\"strings\"\nstr\"strconv\")\nfunc join(a[]string)string{strs:=strings.Join(a,\",\")+strings.Join(a,\";\")+strings.Join(a,\"|\")+strings.Join(a,\"/\");return strs+str.Itoa(len(a))+str.Itoa(len(a))+str.Itoa(len(a))+str.Itoa(len(a))}\n"},
 		{"a short form is never a name the file already uses",
 			"package p\n\nfunc f(a, b int) int {\n\tresult := a + b\n\tresult = result * result * result\n\treturn result + result\n}\n",
-			"//laconic:names c=result\npackage p;func f(a,b int)int{c:=a+b;c=c*c*c;return c+c}\n"},
+			"//laconic:names c=result\npackage p\nfunc f(a,b int)int{c:=a+b;c=c*c*c;return c+c}\n"},
 		{"the line goes above a build constraint",
 			"//go:build linux\n\npackage p\n\nfunc f() int {\n\tresult := 1\n\tresult = result * result * result\n\treturn result + result\n}\n",
-			"//laconic:names a=result\n//go:build linux\n\npackage p;func f()int{a:=1;a=a*a*a;return a+a}\n"},
+			"//laconic:names a=result\n//go:build linux\n\npackage p\nfunc f()int{a:=1;a=a*a*a;return a+a}\n"},
 		{"nothing to shorten, no line",
 			"package p\n\nfunc f() int { return 1 }\n",
-			"package p;func f()int{return 1}\n"},
+			"package p\nfunc f()int{return 1}\n"},
 	}
 	for _, c := range cases {
 		if got, _ := shorten(t, c.src, nil); got != c.want {
@@ -82,12 +82,12 @@ func TestShortNamesAreKept(t *testing.T) {
 	// values is now used more than total, which keeps the letter it had.
 	more := strings.Replace(sumBase, "len(values)", "len(values) + len(values) + len(values) + len(values) + len(values) + len(values)", 1)
 	const tail = "+len(%[1]s)+len(%[1]s)+len(%[1]s)+len(%[1]s)+len(%[1]s)+len(%[1]s)}\n"
-	kept := "//laconic:names a=total b=values\npackage p;func sum(b[]int)int{a:=0;for _,value:=range b{a+=value};if a>100{a=100};return a" + strings.ReplaceAll(tail, "%[1]s", "b")
+	kept := "//laconic:names a=total b=values\npackage p\nfunc sum(b[]int)int{a:=0;for _,value:=range b{a+=value};if a>100{a=100};return a" + strings.ReplaceAll(tail, "%[1]s", "b")
 	got, second := shorten(t, more, first)
 	if got != kept {
 		t.Errorf("with the earlier table:\n got %q\nwant %q", got, kept)
 	}
-	fresh := "//laconic:names a=values b=total\npackage p;func sum(a[]int)int{b:=0;for _,value:=range a{b+=value};if b>100{b=100};return b" + strings.ReplaceAll(tail, "%[1]s", "a")
+	fresh := "//laconic:names a=values b=total\npackage p\nfunc sum(a[]int)int{b:=0;for _,value:=range a{b+=value};if b>100{b=100};return b" + strings.ReplaceAll(tail, "%[1]s", "a")
 	if got, _ := shorten(t, more, nil); got != fresh {
 		t.Errorf("without it:\n got %q\nwant %q", got, fresh)
 	}
@@ -95,7 +95,7 @@ func TestShortNamesAreKept(t *testing.T) {
 	// A name that left the file keeps its short form to itself.
 	gone := "package p\n\nfunc sum(values []int) int {\n\treturn len(values) + len(values) + len(values) + len(values) + len(values) + len(values)\n}\n"
 	got, third := shorten(t, gone, second)
-	if want := "//laconic:names b=values\npackage p;func sum(b[]int)int{return len(b)+len(b)+len(b)+len(b)+len(b)+len(b)}\n"; got != want {
+	if want := "//laconic:names b=values\npackage p\nfunc sum(b[]int)int{return len(b)+len(b)+len(b)+len(b)+len(b)+len(b)}\n"; got != want {
 		t.Errorf("after total left:\n got %q\nwant %q", got, want)
 	}
 	names, err := plugin.TableNames(third)
@@ -106,7 +106,7 @@ func TestShortNamesAreKept(t *testing.T) {
 	// A new real name that is somebody's short form gets one of its own.
 	clash := strings.NewReplacer("value := range", "a := range", "+= value", "+= a").Replace(sumBase)
 	got, _ = shorten(t, clash, first)
-	if want := "//laconic:names a=total b=a\npackage p;func sum(values[]int)int{a:=0;for _,b:=range values{a+=b};if a>100{a=100};return a+len(values)}\n"; got != want {
+	if want := "//laconic:names a=total b=a\npackage p\nfunc sum(values[]int)int{a:=0;for _,b:=range values{a+=b};if a>100{a=100};return a+len(values)}\n"; got != want {
 		t.Errorf("clash:\n got %q\nwant %q", got, want)
 	}
 	if got, _ := shorten(t, clash, nil); !strings.HasPrefix(got, "//laconic:names b=total\n") {
@@ -153,7 +153,7 @@ func thrice(values []int) int {
 func TestMergeShortNames(t *testing.T) {
 	min, table := shorten(t, namedBase, nil)
 	const line = "//laconic:names a=values b=total c=addAll\n"
-	if want := line + "package p;const limit=100;func c(a[]int)int{b:=0;for _,value:=range a{b+=value};if b>limit{b=limit};return b+len(a)};func thrice(a[]int)int{return c(a)+c(a)+c(a)}\n"; min != want {
+	if want := line + "package p\nconst limit=100\nfunc c(a[]int)int{b:=0;for _,value:=range a{b+=value};if b>limit{b=limit};return b+len(a)}\nfunc thrice(a[]int)int{return c(a)+c(a)+c(a)}\n"; min != want {
 		t.Fatalf("copy:\n got %q\nwant %q", min, want)
 	}
 	edit := func(old, new string) string {

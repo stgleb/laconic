@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"os"
 
+	"github.com/stgleb/laconic/internal/hook"
 	"github.com/stgleb/laconic/internal/mirror"
 	_ "github.com/stgleb/laconic/plugins/golang"
 )
@@ -19,13 +20,22 @@ const usage = `usage: laconic [-C dir] <command>
   sync     re-minify changed files; merge edits of mirror copies back
   status   show what is mirrored and how much smaller it is
   verify   check that every mirror copy restores to its original
+  hook     answer a Claude Code hook event read from standard input:
+           hook session-start | pre-tool-use | post-tool-use
 `
 
 func main() {
 	dir := flag.String("C", ".", "run as if started in `dir`")
 	flag.Usage = func() { fmt.Fprint(os.Stderr, usage) }
 	flag.Parse()
-	if err := run(*dir, flag.Arg(0)); err != nil {
+	var err error
+	if flag.Arg(0) == "hook" {
+		// Claude Code names the project itself; -C has no say here.
+		err = hook.Run(flag.Arg(1), os.Stdin, os.Stdout)
+	} else {
+		err = run(*dir, flag.Arg(0))
+	}
+	if err != nil {
 		fmt.Fprintln(os.Stderr, "laconic:", err)
 		os.Exit(1)
 	}
@@ -38,6 +48,11 @@ func run(dir, cmd string) error {
 	}
 	switch cmd {
 	case "init", "sync":
+		unlock, err := mirror.Lock(root)
+		if err != nil {
+			return err
+		}
+		defer unlock()
 		r, err := mirror.Open(root, cmd == "init")
 		if err != nil {
 			return err
