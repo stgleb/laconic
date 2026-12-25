@@ -243,13 +243,17 @@ LACONIC_BIN=/tmp/laconic claude --plugin-dir ./claude
   by ranges cost the same with and without it.
 - **How far it has been tried:** Claude Code 2.1.358 with Haiku 4.5,
   Haiku 5.5 and Fable 5.2, on a three-function project and on
-  [fzf](https://github.com/junegunn/fzf) (92 Go files, 1 MB): adding an
+  [fzf](https://github.com/junegunn/fzf) (92 Go files, 1 MB), with the
+  plugin installed from this repository by the command above: adding an
   option across two large files, fixing a bug from a failing test, adding
   a file, three changes to one file with tests, reading through a
-  subagent, an edit that does not parse, a refused `Write`. Every session
-  ended with the project building, formatted, its tests and a held-back
-  set of tests passing, no comment lost, and the mirror verifying. Not
-  tried: long sessions, sessions that compact, short names.
+  subagent, an edit that does not parse, a refused `Write`, `Glob`. Every
+  session ended with the project building, formatted, its tests and a
+  held-back set of tests passing, no comment lost, and the mirror
+  verifying. The binary came from release files built as the workflow
+  builds them and served from disk, checksum checked. Not tried: the
+  download from a GitHub release, long sessions, sessions that compact,
+  short names, macOS.
 - Cloud sessions do not load plugins installed for a user, and Windows is
   not supported.
 

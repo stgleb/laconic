@@ -324,7 +324,7 @@ original.
 claude/.claude-plugin/plugin.json   name, version, hosts the script reaches
 claude/hooks/hooks.json             three events, each: scripts/laconic hook <event>
 claude/scripts/laconic              POSIX sh: finds or fetches the binary, runs it
-.github/workflows/release.yml       builds the binaries when a v* tag is pushed
+.github/workflows/release.yml       builds the binaries; publishes them when run by hand or on a v* tag
 ```
 
 The plugin holds no logic. `internal/hook` does the work, inside the same
@@ -359,8 +359,10 @@ from either, and a binary is cached under its version, so a plugin update
 fetches the build that belongs to it.
 
 The release workflow runs the short tests, builds for Linux and macOS on
-amd64 and arm64 with `CGO_ENABLED=0`, writes `checksums.txt`, and publishes
-all five files as a GitHub release.
+amd64 and arm64 with `CGO_ENABLED=0` and writes `checksums.txt`. On a push
+to `main` it stops there. Run by hand, or on a pushed tag, it publishes all
+five files as the GitHub release of the version in the two files, and makes
+the tag if it is missing. It will not add files to a release that has some.
 
 `hooks.json` gives `SessionStart` 300 seconds, because the first one may
 download or build, and the tool hooks 60.
