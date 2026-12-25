@@ -3,6 +3,7 @@ package hook
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -125,9 +126,9 @@ func TestSessionStartLeavesOtherFoldersAlone(t *testing.T) {
 func TestReadIsPointedAtTheMirrorCopy(t *testing.T) {
 	root := repo(t, map[string]string{"x/a.go": src, "notes.txt": "hi"})
 	mirror := filepath.Join(root, ".laconic/mirror/x/a.go")
-	s := part(t, run(t, "pre-tool-use", tool("Read", map[string]any{"file_path": filepath.Join(root, "x/a.go"), "limit": 5.0})))
+	s := part(t, run(t, "pre-tool-use", tool("Read", map[string]any{"file_path": filepath.Join(root, "x/a.go"), "allow_large": true, "offset": 0.0})))
 	in, _ := s["updatedInput"].(map[string]any)
-	if in["file_path"] != mirror || in["limit"] != 5.0 {
+	if in["file_path"] != mirror || in["allow_large"] != true {
 		t.Errorf("updatedInput = %v", in)
 	}
 	if note, _ := s["additionalContext"].(string); !strings.Contains(note, mirror) {
@@ -151,6 +152,69 @@ func TestReadIsPointedAtTheMirrorCopy(t *testing.T) {
 		if answer := run(t, "pre-tool-use", tool("Read", map[string]any{"file_path": path})); answer != nil {
 			t.Errorf("Read %s: answer %v", path, answer)
 		}
+	}
+}
+
+// A Read with an offset or a limit asks for lines of the real file: the
+// numbers come from Grep or from the compiler, and mean nothing in the copy.
+func TestReadOfARangeGetsTheRealFile(t *testing.T) {
+	root := repo(t, map[string]string{"a.go": src})
+	run(t, "session-start", map[string]any{"cwd": root})
+	for _, in := range []map[string]any{
+		{"offset": 3.0},
+		{"limit": 2.0},
+		{"offset": 3.0, "limit": 2.0},
+	} {
+		in["file_path"] = filepath.Join(root, "a.go")
+		if answer := run(t, "pre-tool-use", tool("Read", in)); answer != nil {
+			t.Errorf("Read %v: answer %v", in, answer)
+		}
+	}
+
+	// Also a range that takes in the whole file: an agent that asks for
+	// one wants the file as it is, and would only find another way to it.
+	for _, in := range []map[string]any{
+		{"offset": 1.0, "limit": 2000.0},
+		{"limit": float64(strings.Count(src, "\n"))},
+	} {
+		in["file_path"] = filepath.Join(root, "a.go")
+		if answer := run(t, "pre-tool-use", tool("Read", in)); answer != nil {
+			t.Errorf("Read %v: answer %v", in, answer)
+		}
+	}
+}
+
+// big is a Go file whose compact copy is larger than a Read returns whole.
+func big() string {
+	var b strings.Builder
+	b.WriteString("package a\n")
+	for i := 0; b.Len() < 4*maxWhole; i++ {
+		fmt.Fprintf(&b, "\n// F%d returns its number.\nfunc F%d() int {\n\treturn %d\n}\n", i, i, i)
+	}
+	return b.String()
+}
+
+// A copy too large to be read in one piece is not served: the agent would
+// page through it by line numbers that are not those of the file.
+func TestLargeFileIsServedAsItIs(t *testing.T) {
+	root := repo(t, map[string]string{"big.go": big(), "a.go": src})
+	run(t, "session-start", map[string]any{"cwd": root})
+	path := filepath.Join(root, "big.go")
+	if n := len(read(t, filepath.Join(root, ".laconic/mirror/big.go"))); n <= maxWhole {
+		t.Fatalf("the copy is %d bytes, too small for this test", n)
+	}
+	if answer := run(t, "pre-tool-use", tool("Read", map[string]any{"file_path": path})); answer != nil {
+		t.Errorf("Read: answer %v", answer)
+	}
+	// What the agent read whole it may write whole.
+	if answer := run(t, "pre-tool-use", tool("Write", map[string]any{"file_path": path, "content": "package a\n"})); answer != nil {
+		t.Errorf("Write: answer %v", answer)
+	}
+	// The mirror still holds it, and an edit of the original keeps it current.
+	write(t, path, strings.Replace(big(), "return 7\n", "return 70\n", 1))
+	run(t, "post-tool-use", tool("Edit", map[string]any{"file_path": path}))
+	if !strings.Contains(read(t, filepath.Join(root, ".laconic/mirror/big.go")), "func F7()int{return 70}") {
+		t.Error("the copy of the large file was not rebuilt")
 	}
 }
 

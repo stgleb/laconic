@@ -127,16 +127,24 @@ declaration to a line.
 - **At the start of the session** the mirror is built, or brought up to
   date, and the agent is told how files are served. No `laconic.json` is
   written; if the repository has one, its settings are used.
-- **`Read` of a Go file** returns its compact copy.
+- **`Read` of a whole Go file** returns its compact copy.
+- **`Read` with `offset` or `limit`** returns those lines of the real file.
+  Line numbers in `Grep`, compiler and test output are the real file's, and
+  an agent that reads by them gets what it asked for.
+- **A file whose compact copy is larger than 40 KiB** is served as it is.
+  Claude Code would hand such a copy out in pages, by line numbers that
+  mean nothing in the real file.
 - **To change a file** the agent edits the compact copy,
   `.laconic/mirror/<same path>`. After each `Edit` or `Write` the change is
   merged into the real file. A change that cannot be merged is undone and
-  the agent is told why.
+  the agent is told why. An agent that saw real lines may edit the real
+  file instead; its copy is then made again.
 - **`Write` over an existing Go file** is refused with a pointer to the
   copy, because writing the file whole would drop its comments. New files
   are written at their normal path.
 - **`Glob`** leaves `.laconic/` out of its results. `Grep` and shell
-  commands see the real files.
+  commands see the real files: a file read with `cat` or `sed` costs what
+  it always did.
 
 All it writes in a repository is `.laconic/`, which ignores itself in git
 and can be deleted at any time. Outside a git repository, and in one
@@ -228,10 +236,20 @@ LACONIC_BIN=/tmp/laconic claude --plugin-dir ./claude
 - **Permission rules that name source paths do not cover the copies.** A
   rule such as `Edit(src/**)`, or a `Read` deny rule on a Go file, says
   nothing about `.laconic/mirror/`.
+- **It saves on whole-file reads only.** In the sessions below, agents
+  looked at large files with `Grep` and ranges of lines, and sometimes
+  with `cat` or `sed`; all of that reads the real file at full cost. Reading
+  five small files whole took 41% fewer bytes with the plugin; a task done
+  by ranges cost the same with and without it.
 - **How far it has been tried:** Claude Code 2.1.358 with Haiku 4.5,
-  Haiku 5.5 and Fable 5.2, on a three-function project: reading, editing,
-  adding a file, an edit that does not parse, a refused `Write`, `Glob`.
-  Not tried: long sessions, large repositories, subagents, short names.
+  Haiku 5.5 and Fable 5.2, on a three-function project and on
+  [fzf](https://github.com/junegunn/fzf) (92 Go files, 1 MB): adding an
+  option across two large files, fixing a bug from a failing test, adding
+  a file, three changes to one file with tests, reading through a
+  subagent, an edit that does not parse, a refused `Write`. Every session
+  ended with the project building, formatted, its tests and a held-back
+  set of tests passing, no comment lost, and the mirror verifying. Not
+  tried: long sessions, sessions that compact, short names.
 - Cloud sessions do not load plugins installed for a user, and Windows is
   not supported.
 

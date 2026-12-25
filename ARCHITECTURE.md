@@ -212,7 +212,7 @@ is left as it is. The steps below then see real names only.
    not, nothing is reformatted: a `;` between new statements becomes a line
    break at the indentation in force, except inside a `for`, `if` or `switch`
    header. A new `func`, `type`, `var` or `const` at the top level gets a
-   blank line above it.
+   blank line above it, or above the comment written over it.
 7. The result must format (first case) or scan and parse (second case), or
    Merge fails and the edit is rejected.
 8. With names in the table, the declarations of the result are compared
@@ -369,8 +369,8 @@ download or build, and the tool hooks 60.
 
 ```
 SessionStart              sync; tell the agent how files are served
-PreToolUse   Read         sync; point the call at the mirror copy
-PreToolUse   Write        refuse it for a file that has a mirror copy
+PreToolUse   Read         sync; point a read of the whole file at its copy
+PreToolUse   Write        refuse it for a file that is served as a copy
 PostToolUse  Edit, Write  of a copy: merge it into the original, or say why not
                           of an original: rebuild its copy
 PostToolUse  Glob         take .laconic/ out of the result
@@ -399,6 +399,24 @@ PostToolUse Glob     hookSpecificOutput.updatedToolOutput
 
 A `Glob` whose pattern or path names `.laconic` is left alone: the mirror
 is what was asked for.
+
+Two kinds of `Read` are left alone, and so see the real file:
+
+- **A `Read` with `offset` or `limit` above zero.** The agent took those
+  numbers from `Grep`, the compiler or a test, where they count lines of
+  the real file; in the copy they point somewhere else or past the end.
+  The first run on a real project lost five calls to that. A range that
+  takes in the whole file is treated the same: an agent that asks for one
+  wants the file as it is.
+- **A file whose copy is larger than 40 KiB** (`maxWhole`). `Read` gives
+  out at most 50,000 tokens by Claude Code's own estimate, about 1.9 bytes
+  to a token for compact Go: a 91 KB copy came back whole and a 184 KB one
+  as "lines 1-223 of 504", to be paged by the copy's line numbers. The
+  limit is set well under what was seen to work. `Write` over such a file
+  is not refused, since the agent saw it whole.
+
+After an `Edit` of the real file, which both of these lead to, the copy is
+made again.
 
 ### Why the agent edits the copy
 
@@ -472,24 +490,31 @@ Claude Code sessions; README.md says on what.
 ## Known limits
 
 - **The agent integration is lightly tried.** Three models, one small
-  project, one version of Claude Code. It leans on hook behaviour that is
-  observed, not documented: when `Edit` checks its input, and that a
-  redirected `Read` counts for the copy.
+  project and one real one, one version of Claude Code. It leans on hook
+  behaviour that is observed, not documented: when `Edit` checks its
+  input, and that a redirected `Read` counts for the copy.
+- **Only whole-file reads are served compact.** Ranges of lines, `Grep`
+  and shell commands such as `cat` and `sed` see the real file, and that
+  is how agents were seen to work on large files. No hook can change what
+  a shell command reads. One model in three runs also read the real lines
+  of a small file it had just been given compact, by asking for a range
+  or with `Grep`, and edited the real file.
 - **The copy's path shows.** Prompts, diffs and the agent's own messages
   name `.laconic/mirror/...`, and permission rules written for source paths
   do not apply to it.
 - **The fetcher needs a release.** The plugin's script downloads the version
-  named in `claude/.claude-plugin/plugin.json`; until that tag is pushed
-  and built there is nothing to fetch and nothing for `go install` to build.
+  named in `claude/.claude-plugin/plugin.json`; a version whose tag is not
+  pushed and built gives it nothing to fetch and `go install` nothing to
+  build.
 - **Token savings as Claude counts them are measured on one repository**
   (this one, Claude Opus 5.6): 22.5% fewer tokens, 24.2% with short names,
   both counted before copies were split into one declaration to a line.
   The three projects in `bench/` are counted with an OpenAI tokenizer.
 - **A long function is a long line.** A line of a mirror copy is a whole
   top-level declaration; in the `bench/` projects the longest is 47 KB and
-  13% to 41% of mirror bytes sit on lines longer than 2,000 bytes. Claude
-  Code's `Read` returned a 21 KB line whole, and for a 175 KB line only a
-  notice that the view was partial. Nothing between those sizes was tried.
+  13% to 41% of mirror bytes sit on lines longer than 2,000 bytes. Copies
+  above 40 KiB are not served, so no line the agent gets is longer than
+  that.
 - **Short names give up a check.** A name is short only in the file that
   declares it, so such copies do not compile, and the test that builds and
   runs the mirror in place of the originals covers copies without them.

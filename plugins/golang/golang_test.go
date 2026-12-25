@@ -147,6 +147,14 @@ func TestMerge(t *testing.T) {
 			"func C() {}\n", "func C() {}\n\nfunc Z() {}\n"},
 		{"add a type and its method between two functions", edit("func C(){}", "type T int\nfunc(T)M(){}\nfunc C(){}"),
 			"// C is third.\nfunc C() {}", "type T int\n\nfunc (T) M() {}\n\n// C is third.\nfunc C() {}"},
+		{"add a function with a doc comment: the blank line goes above the comment", edit("func C(){}\n", "func C(){}\n// Z is new.\n// It does nothing.\nfunc Z(){}\n"),
+			"func C() {}\n", "func C() {}\n\n// Z is new.\n// It does nothing.\nfunc Z() {}\n"},
+		{"add two documented functions in a row", edit("func C(){}\n", "func C(){}\n// Y is new.\nfunc Y(){}\n// Z is new.\nfunc Z(){}\n"),
+			"func C() {}\n", "func C() {}\n\n// Y is new.\nfunc Y() {}\n\n// Z is new.\nfunc Z() {}\n"},
+		{"add a documented type between two functions", edit("func C(){}", "// T counts.\ntype T int\nfunc C(){}"),
+			"// C is third.\nfunc C() {}", "// T counts.\ntype T int\n\n// C is third.\nfunc C() {}"},
+		{"add a documented function in front of an undocumented one", edit("func A()int{", "// N is new.\nfunc N(){}\nfunc A()int{"),
+			"// A is first.\nfunc A() int {", "// N is new.\nfunc N() {}\n\n// A is first.\nfunc A() int {"},
 	}
 	for _, c := range cases {
 		want := mergeBase

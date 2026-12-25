@@ -139,8 +139,9 @@ func (Plugin) Merge(orig, edited, table []byte) ([]byte, error) {
 				// Keep a blank line that was here before the edit.
 				blank := breaks && (a >= 0 && strings.Contains(oGap[a+1], "\n\n") ||
 					b > 0 && b < len(o) && strings.Contains(oGap[b], "\n\n") ||
-					// A new declaration at the top level is set apart.
-					b == none && depth == 0 && braces == 0 && j > 0 && declares(e[j].kind))
+					// A new declaration at the top level is set apart,
+					// together with the comment written above it.
+					b == none && depth == 0 && braces == 0 && j > 0 && startsDecl(e, eGap, match, j))
 				switch {
 				case j < len(e) && e[j].kind == token.COMMENT && strings.Contains(typed, ";") && !strings.Contains(typed, "\n"):
 					// A comment typed after a semicolon opens the next
@@ -205,6 +206,25 @@ func (Plugin) Merge(orig, edited, table []byte) ([]byte, error) {
 // gofmt-formatted code sets apart with a blank line at the top level.
 func declares(kind token.Token) bool {
 	return kind == token.FUNC || kind == token.TYPE || kind == token.VAR || kind == token.CONST
+}
+
+// startsDecl reports whether e[j] is where a new declaration begins: the
+// first line of the comment above it, or its keyword if it has none.
+func startsDecl(e []tok, eGap []string, match []int, j int) bool {
+	k := j
+	for k < len(e) && e[k].kind == token.COMMENT {
+		k++
+	}
+	return k < len(e) && match[k] < 0 && declares(e[k].kind) && docStart(e, eGap, k) == j
+}
+
+// docStart returns the index of the first comment in the lines right above
+// e[j], or j if there is none.
+func docStart(e []tok, eGap []string, j int) int {
+	for j > 0 && e[j-1].kind == token.COMMENT && strings.Contains(eGap[j], "\n") && strings.ContainsAny(eGap[j-1], "\n;") {
+		j--
+	}
+	return j
 }
 
 // cutNames removes the names line from an edited copy, wherever the edit

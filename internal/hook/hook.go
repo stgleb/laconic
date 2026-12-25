@@ -71,6 +71,12 @@ func Run(name string, in io.Reader, out io.Writer) error {
 	return enc.Encode(answer)
 }
 
+// maxWhole is the size in bytes up to which a mirror copy is served. Claude
+// Code's Read returns a file whole only up to a number of tokens (25,000 by
+// default); a larger copy would come in pages of its own lines, and the
+// agent would ask for the next page by numbers that are not the file's.
+const maxWhole = 40 << 10
+
 func mirrorDir(root string) string { return filepath.Join(root, mirror.Dir, "mirror") }
 
 // sync brings the mirror of the repository at root up to date, setting it
@@ -111,18 +117,26 @@ func sessionStart(root string) (any, error) {
 	if !slices.ContainsFunc(r.Sorted(), func(rel string) bool { return r.Files[rel].Status == mirror.Mirrored }) {
 		return nil, nil
 	}
-	return specific("SessionStart", map[string]any{"additionalContext": "laconic: source files in this repository are shown to you in compact form: " +
-		"comments removed, one declaration to a line. Read a file by its normal path. " +
-		"To change one, Edit its compact copy at " + mirrorDir(root) + "/<same relative path>, with text as Read showed it; " +
-		"the change is then applied to the real file, which keeps its comments and layout. " +
+	return specific("SessionStart", map[string]any{"additionalContext": "laconic: Read gives a source file of this repository in compact form: " +
+		"comments left out, one declaration to a line. " +
+		"To change a file, Edit its compact copy at " + mirrorDir(root) + "/<same relative path>, with text as Read showed it: " +
+		"the edit is applied to the real file at once, and the real file keeps its comments and layout. " +
+		"A comment you write in the copy on a line of its own is carried over too. " +
+		"Line numbers in Grep, compiler and test output are those of the real file. " +
 		"Create a new file at its normal path. " +
-		"Line numbers in compiler, test and Grep output are those of the real file, not of what Read shows."}), nil
+		"Read source files with Read, not with cat or sed: the compact form costs fewer tokens."}), nil
 }
 
 // specific wraps the answer fields that belong to one kind of event.
 func specific(kind string, fields map[string]any) map[string]any {
 	fields["hookEventName"] = kind
 	return map[string]any{"hookSpecificOutput": fields}
+}
+
+// positive reports whether a tool input holds a number above zero.
+func positive(v any) bool {
+	n, _ := v.(float64)
+	return n > 0
 }
 
 // within returns path relative to dir, slash-separated, if it lies inside.
@@ -160,6 +174,13 @@ func preToolUse(root string, ev event) (any, error) {
 	if rel == "" || ev.Tool != "Read" && ev.Tool != "Write" {
 		return nil, nil
 	}
+	if ev.Tool == "Read" && (positive(ev.Input["offset"]) || positive(ev.Input["limit"])) {
+		// Lines of the real file, by the real file's numbers: they come
+		// from Grep or the compiler and mean nothing in the copy. A range
+		// that takes in the whole file is served the same way: an agent
+		// that asks for one wants the file as it is.
+		return nil, nil
+	}
 	if r, err := mirror.OpenDefault(root); err != nil || !r.Handles(rel) {
 		return nil, err
 	}
@@ -167,7 +188,7 @@ func preToolUse(root string, ev event) (any, error) {
 	if r == nil || err != nil {
 		return nil, err
 	}
-	if e := r.Files[rel]; e == nil || e.Status != mirror.Mirrored {
+	if e := r.Files[rel]; e == nil || e.Status != mirror.Mirrored || e.MinBytes > maxWhole {
 		return nil, nil
 	}
 	copy := r.MirrorPath(rel)
@@ -185,8 +206,9 @@ func preToolUse(root string, ev event) (any, error) {
 	}
 	input["file_path"] = copy
 	return specific("PreToolUse", map[string]any{
-		"updatedInput":      input,
-		"additionalContext": "laconic: this is " + copy + ", the compact copy of " + rel + ". It counts as read: to change " + rel + ", Edit that copy.",
+		"updatedInput": input,
+		"additionalContext": "laconic: this is the compact copy of " + rel + ", stored at " + copy + ", and it counts as read. " +
+			"To change " + rel + ", Edit that copy: the edit is applied to " + rel + " at once, comments and layout kept.",
 	}), nil
 }
 
