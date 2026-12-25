@@ -244,3 +244,51 @@ func TestEditSyncCycle(t *testing.T) {
 	}
 	mustRun(t, root, "verify")
 }
+
+// With "shortNames" on, the mirror gets smaller still and restores exactly,
+// and an edit made through a short form reaches the original under the name
+// it stands for.
+func TestShortNames(t *testing.T) {
+	root, files := copyRepo(t)
+	size := func() (n int) {
+		for _, rel := range files {
+			n += len(read(t, root, ".laconic", "mirror", rel))
+		}
+		return n
+	}
+	mustRun(t, root, "init")
+	plain := size()
+	if err := os.WriteFile(filepath.Join(root, "laconic.json"), []byte(`{"plugins":["go"],"shortNames":true}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if out := mustRun(t, root, "init"); !strings.Contains(out, "served unchanged: 0 file(s)") {
+		t.Errorf("some of our own files were not mirrored:\n%s", out)
+	}
+	if short := size(); short >= plain {
+		t.Errorf("short names did not make the mirror smaller: %d >= %d bytes", short, plain)
+	}
+	mustRun(t, root, "verify")
+
+	const rel = "internal/mirror/mirror.go"
+	mirror := filepath.Join(root, ".laconic", "mirror", rel)
+	min := read(t, mirror)
+	line, _, _ := bytes.Cut(min, []byte("\n"))
+	pairs := strings.Fields(string(line))
+	if len(pairs) < 2 || pairs[0] != "//laconic:names" {
+		t.Fatalf("%s does not start with its names: %q", rel, line)
+	}
+	short, long, _ := strings.Cut(pairs[1], "=")
+	edited := append(bytes.TrimRight(min, "\n"), ";func laconicProbe()any{return "+short+"}\n"...)
+	os.WriteFile(mirror, edited, 0o644)
+	if out := mustRun(t, root, "sync"); !strings.Contains(out, "merged from mirror: "+rel) {
+		t.Fatalf("sync after mirror edit:\n%s", out)
+	}
+	if want := "func laconicProbe() any { return " + long + " }"; !bytes.Contains(read(t, root, rel), []byte(want)) {
+		t.Errorf("the original lacks %q", want)
+	}
+	// The copy made after the edit shows the name as it did before.
+	if next, _, _ := bytes.Cut(read(t, mirror), []byte("\n")); !strings.Contains(string(next)+" ", " "+pairs[1]+" ") {
+		t.Errorf("%s no longer has %s: %q", rel, pairs[1], next)
+	}
+	mustRun(t, root, "verify")
+}
