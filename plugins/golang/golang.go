@@ -10,6 +10,7 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"go/ast"
 	"go/parser"
 	"go/scanner"
 	"go/token"
@@ -143,15 +144,27 @@ func ownLine(t tok) bool {
 	return t.own || t.kind == token.COMMENT && strings.HasPrefix(t.text, "//")
 }
 
-func (Plugin) Minify(src []byte) (min, table []byte, err error) {
+func (Plugin) Minify(src, prev []byte, opt plugin.Options) (min, table []byte, err error) {
 	all, err := scan(src)
 	if err != nil {
 		return nil, nil, err
 	}
 	kept := keep(src, all)
+	file := parse(src)
+	var short *names
+	if opt.ShortNames {
+		old, _ := plugin.TableNames(prev) // a table that cannot be read has no say
+		short = assign(kept, file, old)
+	}
 	out := make([]byte, 0, len(src))
 	var splices []plugin.Splice
-	end := 0 // offset in src just past the previous kept token
+	head := short.line()
+	if head != "" {
+		out = append(out, head...)
+		splices = append(splices, plugin.Splice{Del: len(head)})
+	}
+	wrote := make([]tok, len(kept)) // the tokens as the copy spells them
+	end := 0                        // offset in src just past the previous kept token
 	put := func(sep string, gap []byte) {
 		if sep != string(gap) {
 			splices = append(splices, plugin.Splice{Off: len(out), Del: len(sep), Ins: gap})
@@ -160,23 +173,32 @@ func (Plugin) Minify(src []byte) (min, table []byte, err error) {
 	}
 	for i, t := range kept {
 		gap := src[end:t.off]
+		w := t
+		w.text = short.written(t)
 		sep := ""
 		switch {
 		case i == 0:
 		case ownLine(t) || ownLine(kept[i-1]):
 			sep = "\n"
-			if prev := kept[i-1].text; !ownLine(t) && (strings.HasPrefix(prev, "//go:build") || strings.Contains(prev, "+build")) {
+			if before := kept[i-1].text; !ownLine(t) && (strings.HasPrefix(before, "//go:build") || strings.Contains(before, "+build")) {
 				sep = "\n\n" // a build constraint needs a blank line after it
 			}
 		case t.semi:
 			if t.text != ")" && t.text != "}" {
 				sep = ";"
 			}
-		case needSpace(kept[i-1].text, t.text):
+		case needSpace(wrote[i-1].text, w.text):
 			sep = " "
 		}
 		put(sep, gap)
-		out = append(out, t.text...)
+		switch {
+		case w.text != t.text:
+			splices = append(splices, plugin.Splice{Off: len(out), Del: len(w.text), Ins: []byte(t.text)})
+		case short != nil && t.kind == token.IDENT && short.long[t.text] != "":
+			return nil, nil, errors.New("a name of the file is also the short form of another")
+		}
+		out = append(out, w.text...)
+		wrote[i] = w
 		end = t.end()
 	}
 	if len(kept) > 0 {
@@ -185,16 +207,23 @@ func (Plugin) Minify(src []byte) (min, table []byte, err error) {
 		put("", src[end:])
 	}
 
-	// Self-check: the minified text must scan to the same tokens, apart
-	// from semicolons, and parse if the original does.
+	// Self-check: the minified text must scan to the tokens written, apart
+	// from semicolons and the names line, and parse if the original does.
 	again, err := scan(out)
-	if err != nil || !sameTokens(content(kept), content(again)) {
+	if err == nil && head != "" {
+		again = again[1:]
+	}
+	if err != nil || !sameTokens(content(wrote), content(again)) {
 		return nil, nil, errors.New("minified source scans differently")
 	}
-	if parses(src) && !parses(out) {
+	if file != nil && !parses(out) {
 		return nil, nil, errors.New("minified source does not parse")
 	}
-	return out, plugin.EncodeTable(splices), nil
+	var pairs []plugin.Name
+	if short != nil {
+		pairs = short.list
+	}
+	return out, plugin.EncodeTable(splices, pairs), nil
 }
 
 // content drops the semicolons from toks.
@@ -220,10 +249,16 @@ func sameTokens(a, b []tok) bool {
 	return true
 }
 
-func parses(src []byte) bool {
-	_, err := parser.ParseFile(token.NewFileSet(), "", src, parser.SkipObjectResolution)
-	return err == nil
+// parse returns the syntax tree of src, or nil if src has a syntax error.
+func parse(src []byte) *ast.File {
+	f, err := parser.ParseFile(token.NewFileSet(), "", src, parser.SkipObjectResolution)
+	if err != nil {
+		return nil
+	}
+	return f
 }
+
+func parses(src []byte) bool { return parse(src) != nil }
 
 func isWord(c byte) bool {
 	return c == '_' || c >= 0x80 || '0' <= c && c <= '9' || 'a' <= c && c <= 'z' || 'A' <= c && c <= 'Z'

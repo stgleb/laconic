@@ -134,3 +134,60 @@ func TestSyncMergesEditedMirror(t *testing.T) {
 		t.Fatalf("warnings %v", r.Warnings)
 	}
 }
+
+const counted = "package p\n\n// F sums.\nfunc F(values []int) int {\n\ttotal := 0\n\tfor _, v := range values {\n\t\ttotal += v\n\t}\n\tif total > 9 {\n\t\ttotal = 9\n\t}\n\treturn total // done\n}\n"
+
+func TestSyncShortNames(t *testing.T) {
+	root := t.TempDir()
+	write(t, root, "a.go", counted)
+	write(t, root, ConfigFile, `{"plugins":["go"],"shortNames":true}`)
+	r, err := Open(root, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.Sync()
+	orig, copy := filepath.Join(root, "a.go"), r.MirrorPath("a.go")
+	const body = "package p;func F(values[]int)int{a:=0;for _,v:=range values{a+=v};if a>9{a=9};return a}\n"
+	if got := read(t, copy); got != "//laconic:names a=total\n"+body {
+		t.Fatalf("mirror: %q", got)
+	}
+	if bad := r.Verify(); len(bad) != 0 {
+		t.Fatal(bad)
+	}
+
+	// An edit made through a short form reaches the original under its name.
+	write(t, root, filepath.Join(Dir, "mirror", "a.go"), strings.Replace(read(t, copy), "a=9", "a=8", 1))
+	if _, err := r.Sync(); err != nil || len(r.Restored) != 1 || len(r.Warnings) != 0 {
+		t.Fatalf("Sync: %v %v %v", err, r.Restored, r.Warnings)
+	}
+	merged := strings.Replace(counted, "total = 9", "total = 8", 1)
+	if got := read(t, orig); got != merged {
+		t.Fatalf("original:\n%s", got)
+	}
+
+	// A rebuild keeps the short forms a copy has; only init ranks afresh.
+	const more = " + len(values) + len(values) + len(values) + len(values) + len(values) // done"
+	write(t, root, "a.go", strings.Replace(merged, " // done", more, 1))
+	r.Sync()
+	if got := read(t, copy); !strings.HasPrefix(got, "//laconic:names a=total b=values\n") {
+		t.Fatalf("after the original changed: %q", got)
+	}
+	r.Rebuild()
+	if got := read(t, copy); !strings.HasPrefix(got, "//laconic:names a=values b=total\n") {
+		t.Fatalf("after a rebuild of everything: %q", got)
+	}
+	if bad := r.Verify(); len(bad) != 0 {
+		t.Fatal(bad)
+	}
+
+	// Without its table an edited copy cannot be read back: it is set aside.
+	before := read(t, orig)
+	edited := strings.Replace(read(t, copy), "b=8", "b=7", 1)
+	write(t, root, filepath.Join(Dir, "mirror", "a.go"), edited)
+	os.Remove(r.MapPath("a.go"))
+	r.Sync()
+	rejected := filepath.Join(root, Dir, "rejected", "a.go")
+	if read(t, orig) != before || len(r.Restored) != 0 || len(r.Warnings) != 1 || !strings.Contains(r.Warnings[0], "restore table") || read(t, rejected) != edited || len(r.Verify()) != 0 {
+		t.Fatalf("restored %v, warnings %v", r.Restored, r.Warnings)
+	}
+}

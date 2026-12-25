@@ -8,6 +8,13 @@ import (
 	"sync"
 )
 
+// Options are the settings of laconic.json that a plugin acts on.
+type Options struct {
+	// ShortNames asks for identifiers to be written in a shorter form, the
+	// most used ones shortest.
+	ShortNames bool
+}
+
 // Plugin minifies source files of one language and restores them.
 //
 // Restore(Minify(src)) must return src byte for byte; the mirror checks it
@@ -19,14 +26,17 @@ type Plugin interface {
 	// repository-relative path.
 	Match(rel string) bool
 	// Minify returns a compact form of src with the same meaning, and the
-	// table that turns it back into src.
-	Minify(src []byte) (min, table []byte, err error)
+	// table that turns it back into src. prev is the table of the copy
+	// this one replaces, or nil; choices recorded there, such as short
+	// names, are kept, so that a copy changes only where its original did.
+	Minify(src, prev []byte, opt Options) (min, table []byte, err error)
 	// Restore rebuilds the original from an unedited minified copy.
 	Restore(min, table []byte) ([]byte, error)
 	// Merge carries the edits made to a minified copy into the original it
-	// was made from. Everything the edit did not touch comes back as it
-	// was in orig, including what Minify left out.
-	Merge(orig, edited []byte) ([]byte, error)
+	// was made from. table is the one Minify returned with that copy.
+	// Everything the edit did not touch comes back as it was in orig,
+	// including what Minify left out.
+	Merge(orig, edited, table []byte) ([]byte, error)
 }
 
 var (

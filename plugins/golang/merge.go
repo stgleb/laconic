@@ -3,9 +3,12 @@ package golang
 import (
 	"bytes"
 	"errors"
+	"fmt"
 	"go/format"
 	"go/token"
 	"strings"
+
+	"github.com/stgleb/laconic/plugin"
 )
 
 // Merge carries an edit of a minified copy into orig.
@@ -17,10 +20,23 @@ import (
 // next token's. New tokens are written as typed; gofmt then lays them out if
 // orig was gofmt-formatted, otherwise their statements are put on lines of
 // their own at the indentation in force.
-func (Plugin) Merge(orig, edited []byte) ([]byte, error) {
+//
+// Where the copy shows names in a short form, table says which, and the
+// short forms in edited are turned back first. A name typed in full is taken
+// as it is.
+func (Plugin) Merge(orig, edited, table []byte) ([]byte, error) {
+	pairs, err := plugin.TableNames(table)
+	if err != nil {
+		return nil, err
+	}
 	oAll, err := scan(orig)
 	if err != nil {
 		return nil, err
+	}
+	if len(pairs) > 0 {
+		if edited, err = cutNames(edited); err != nil {
+			return nil, err
+		}
 	}
 	eAll, err := scan(edited)
 	if err != nil {
@@ -28,6 +44,15 @@ func (Plugin) Merge(orig, edited []byte) ([]byte, error) {
 	}
 	o, e := content(keep(orig, oAll)), content(eAll)
 	oGap, eGap := gaps(orig, o), gaps(edited, e)
+	long := map[string]string{}
+	for _, p := range pairs {
+		long[p.Short] = p.Long
+	}
+	for j := range e {
+		if name, ok := long[e[j].text]; ok && e[j].kind == token.IDENT {
+			e[j].text = name
+		}
+	}
 	match := align(o, e) // match[j] is the index in o of e[j], or -1
 	settle(o, e, match, oGap, eGap)
 
@@ -139,6 +164,9 @@ func (Plugin) Merge(orig, edited []byte) ([]byte, error) {
 		out = append(out, e[j].text...)
 	}
 
+	if err := taken(orig, out, pairs, o); err != nil {
+		return nil, err
+	}
 	if formatted {
 		return format.Source(out)
 	}
@@ -149,6 +177,57 @@ func (Plugin) Merge(orig, edited []byte) ([]byte, error) {
 		return nil, errors.New("edited source does not parse")
 	}
 	return out, nil
+}
+
+// cutNames removes the names line from an edited copy, wherever the edit
+// left it. What the short forms stand for is read from the table instead.
+func cutNames(src []byte) ([]byte, error) {
+	toks, err := scan(src)
+	if err != nil {
+		return nil, err
+	}
+	var out []byte
+	end := 0
+	for _, t := range toks {
+		if t.kind == token.COMMENT && strings.HasPrefix(t.text, namesPrefix) {
+			out = append(out, src[end:t.off]...)
+			end = t.end()
+			if end < len(src) && src[end] == '\n' {
+				end++
+			}
+		}
+	}
+	if end == 0 {
+		return src, nil
+	}
+	return append(out, src[end:]...), nil
+}
+
+// taken reports an edit that uses a name the copy shows in short form for
+// something new of another kind: a variable named like a function, a second
+// function of the same name, a field named like a variable. Such an edit
+// most likely took a short form for a free name. Another variable of a name
+// that is a variable already, such as err, is fine.
+func taken(orig, merged []byte, pairs []plugin.Name, o []tok) error {
+	if len(pairs) == 0 {
+		return nil
+	}
+	before, after := parse(orig), parse(merged)
+	if before == nil || after == nil {
+		return nil
+	}
+	inUse := map[string]bool{}
+	for _, t := range o {
+		inUse[t.text] = t.kind == token.IDENT || inUse[t.text]
+	}
+	had, has := decls(before), decls(after)
+	for _, p := range pairs {
+		was, now := had[p.Long], has[p.Long]
+		if inUse[p.Long] && (now[atTop] > was[atTop] || now[asMember] > 0 && was[asMember] == 0 || now[inFunc] > 0 && was[inFunc] == 0) {
+			return fmt.Errorf("the edit declares a new %s, but %s, shown as %s, already names something else in this file; use another name", p.Long, p.Long, p.Short)
+		}
+	}
+	return nil
 }
 
 // gaps returns the text before each token and, last, after the final one.

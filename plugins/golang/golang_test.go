@@ -12,13 +12,15 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+
+	"github.com/stgleb/laconic/plugin"
 )
 
 var p Plugin
 
 func minify(t *testing.T, src string) (string, []byte) {
 	t.Helper()
-	min, table, err := p.Minify([]byte(src))
+	min, table, err := p.Minify([]byte(src), nil, plugin.Options{})
 	if err != nil {
 		t.Fatalf("Minify(%q): %v", src, err)
 	}
@@ -67,7 +69,7 @@ func TestMinify(t *testing.T) {
 
 func TestMinifyRejects(t *testing.T) {
 	for _, in := range []string{"package p\r\n", "x := \"open", "/* open"} {
-		if _, _, err := p.Minify([]byte(in)); err == nil {
+		if _, _, err := p.Minify([]byte(in), nil, plugin.Options{}); err == nil {
 			t.Errorf("%q: no error", in)
 		}
 	}
@@ -141,14 +143,14 @@ func TestMerge(t *testing.T) {
 			}
 			want = strings.Replace(mergeBase, c.old, c.new, 1)
 		}
-		got, err := p.Merge([]byte(mergeBase), []byte(c.edited))
+		got, err := p.Merge([]byte(mergeBase), []byte(c.edited), nil)
 		if err != nil {
 			t.Errorf("%s: %v", c.name, err)
 		} else if string(got) != want {
 			t.Errorf("%s:\n--- got\n%s--- want\n%s", c.name, got, want)
 		}
 	}
-	if _, err := p.Merge([]byte(mergeBase), []byte(edit("y:=2", "y:=(2"))); err == nil {
+	if _, err := p.Merge([]byte(mergeBase), []byte(edit("y:=2", "y:=(2")), nil); err == nil {
 		t.Error("an edit that does not parse was merged")
 	}
 }
@@ -157,7 +159,7 @@ func TestMergeUnformattedOriginal(t *testing.T) {
 	base := "package p\n\n  // F is odd.\n  func F( ) int {\n      x := 1   // one\n      return x\n  }\n"
 	min, _ := minify(t, base)
 	edited := strings.Replace(min, "x:=1;", "x:=1;x++;for i:=0;i<3;i++{x+=i};", 1)
-	got, err := p.Merge([]byte(base), []byte(edited))
+	got, err := p.Merge([]byte(base), []byte(edited), nil)
 	want := "package p\n\n  // F is odd.\n  func F( ) int {\n      x := 1   // one\n      x++\n      for i:=0;i<3;i++{x+=i}\n      return x\n  }\n"
 	if err != nil || string(got) != want {
 		t.Errorf("got %q, %v\nwant %q", got, err, want)
@@ -191,64 +193,90 @@ func stripped(v reflect.Value) {
 	}
 }
 
-func tree(src []byte) (*ast.File, error) {
+// tree parses src. Identifiers that long has an entry for are given the
+// name it says, which undoes short names.
+func tree(src []byte, long map[string]string) (*ast.File, error) {
 	f, err := parser.ParseFile(token.NewFileSet(), "", src, parser.SkipObjectResolution)
 	if err == nil {
+		ast.Inspect(f, func(n ast.Node) bool {
+			if id, ok := n.(*ast.Ident); ok {
+				if name, ok := long[id.Name]; ok {
+					id.Name = name
+				}
+			}
+			return true
+		})
 		stripped(reflect.ValueOf(f))
 	}
 	return f, err
 }
 
-// TestStdlib minifies every Go file under GOROOT/src, formatted or not, and
-// checks exact restore, an identity merge and an unchanged syntax tree.
+// TestStdlib minifies every Go file under GOROOT/src, formatted or not, with
+// and without short names, and checks exact restore, an identity merge and
+// an unchanged syntax tree.
 func TestStdlib(t *testing.T) {
 	root := filepath.Join(runtime.GOROOT(), "src")
 	if testing.Short() {
 		root = filepath.Join(root, "net")
 	}
-	var files, skipped int
-	var in, out, tables int64
-	filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
-		if err != nil || d.IsDir() || !strings.HasSuffix(path, ".go") {
-			return nil
-		}
-		src, err := os.ReadFile(path)
-		if err != nil {
-			return nil
-		}
-		if _, err := scan(src); err != nil {
-			skipped++
-			return nil
-		}
-		min, table, err := p.Minify(src)
-		if err != nil {
-			t.Errorf("%s: %v", path, err)
-			return nil
-		}
-		files++
-		in += int64(len(src))
-		out += int64(len(min))
-		tables += int64(len(table))
-		if back, err := p.Restore(min, table); err != nil || !bytes.Equal(back, src) {
-			t.Errorf("%s: restore differs (%v)", path, err)
-		}
-		before, err := tree(src)
-		if err != nil {
-			return nil // testdata with syntax errors: restore is all we can check
-		}
-		if after, err := tree(min); err != nil || !reflect.DeepEqual(before, after) {
-			t.Errorf("%s: minified copy is a different program (%v)", path, err)
-		}
-		if files%7 == 0 || testing.Short() { // merge is the slow part
-			if merged, err := p.Merge(src, min); err != nil || !bytes.Equal(merged, src) {
-				t.Errorf("%s: merging an unedited copy changed the file (%v)", path, err)
+	for _, opt := range []plugin.Options{{}, {ShortNames: true}} {
+		var files, skipped, shortened int
+		var in, out, tables int64
+		filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
+			if err != nil || d.IsDir() || !strings.HasSuffix(path, ".go") {
+				return nil
 			}
+			src, err := os.ReadFile(path)
+			if err != nil {
+				return nil
+			}
+			if _, err := scan(src); err != nil {
+				skipped++
+				return nil
+			}
+			min, table, err := p.Minify(src, nil, opt)
+			if err != nil {
+				t.Errorf("%s: %v", path, err)
+				return nil
+			}
+			files++
+			in += int64(len(src))
+			out += int64(len(min))
+			tables += int64(len(table))
+			if back, err := p.Restore(min, table); err != nil || !bytes.Equal(back, src) {
+				t.Errorf("%s: restore differs (%v)", path, err)
+			}
+			pairs, err := plugin.TableNames(table)
+			if err != nil || len(pairs) > 0 != bytes.HasPrefix(min, []byte(namesPrefix)) || len(pairs) > 0 && !opt.ShortNames {
+				t.Errorf("%s: %d names recorded (%v)", path, len(pairs), err)
+			}
+			long := map[string]string{}
+			for _, pair := range pairs {
+				long[pair.Short] = pair.Long
+			}
+			shortened += len(pairs)
+			before, err := tree(src, nil)
+			if err != nil {
+				return nil // testdata with syntax errors: restore is all we can check
+			}
+			if after, err := tree(min, long); err != nil || !reflect.DeepEqual(before, after) {
+				t.Errorf("%s: minified copy is a different program (%v)", path, err)
+			}
+			if files%7 == 0 || testing.Short() { // the slow part
+				if merged, err := p.Merge(src, min, table); err != nil || !bytes.Equal(merged, src) {
+					t.Errorf("%s: merging an unedited copy changed the file (%v)", path, err)
+				}
+				// Made again with its own table, a copy comes out the same.
+				if again, _, err := p.Minify(src, table, opt); err != nil || !bytes.Equal(again, min) {
+					t.Errorf("%s: a second copy differs from the first (%v)", path, err)
+				}
+			}
+			return nil
+		})
+		if files == 0 {
+			t.Skip("no Go sources found")
 		}
-		return nil
-	})
-	if files == 0 {
-		t.Skip("no Go sources found")
+		t.Logf("short names %v: %d files (%d do not scan), %d -> %d bytes (-%.1f%%), tables %d bytes, %d names shortened",
+			opt.ShortNames, files, skipped, in, out, 100*float64(in-out)/float64(in), tables, shortened)
 	}
-	t.Logf("%d files (%d do not scan), %d -> %d bytes (-%.1f%%), tables %d bytes",
-		files, skipped, in, out, 100*float64(in-out)/float64(in), tables)
 }

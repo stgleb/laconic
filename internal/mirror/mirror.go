@@ -30,6 +30,8 @@ const (
 // Config is laconic.json at the repository root.
 type Config struct {
 	Plugins []string `json:"plugins"`
+	// ShortNames turns on shorter identifiers in mirror copies.
+	ShortNames bool `json:"shortNames,omitempty"`
 }
 
 // Entry is what is known about one source file.
@@ -48,6 +50,7 @@ type Entry struct {
 type Repo struct {
 	Root    string
 	Plugins []plugin.Plugin
+	Options plugin.Options
 	Files   map[string]*Entry // keyed by slash-separated relative path
 
 	// Set by Sync.
@@ -89,6 +92,7 @@ func Open(root string, create bool) (*Repo, error) {
 			return nil, err
 		}
 	}
+	r.Options = plugin.Options{ShortNames: cfg.ShortNames}
 	for _, name := range cfg.Plugins {
 		p, ok := plugin.Get(name)
 		if !ok {
@@ -170,8 +174,9 @@ func (r *Repo) list() ([]string, error) {
 // its unchanged original. It returns how many files it had to process again.
 func (r *Repo) Sync() (changed int, err error) { return r.sync(false) }
 
-// Rebuild is Sync, except that every mirror copy is made again even when its
-// original is unchanged. Use it after the minifier itself changed.
+// Rebuild is Sync, except that every mirror copy is made again from nothing,
+// even when its original is unchanged. Use it after the minifier or the
+// settings changed.
 func (r *Repo) Rebuild() (changed int, err error) { return r.sync(true) }
 
 func (r *Repo) sync(all bool) (changed int, err error) {
@@ -194,21 +199,33 @@ func (r *Repo) sync(all bool) (changed int, err error) {
 		e := r.Files[rel]
 		known := e != nil && e.Plugin == p.Name()
 		origSame := known && e.OrigHash == hash(src)
-		mirrorSame := !known || r.mirrorCurrent(rel, e)
+		var edited, table []byte
+		current := true
+		if known {
+			edited, table, current = r.copyState(rel, e)
+		}
 		switch {
-		case origSame && mirrorSame && !all:
+		case origSame && current && !all:
 			continue
-		case origSame && !mirrorSame:
+		case edited == nil:
+		case !origSame:
+			r.reject(rel, edited, "its original changed too; the original was kept")
+		case table == nil:
+			// The table says what the copy left out and which names it
+			// shortened; an edit cannot be read back without it.
+			r.reject(rel, edited, "its restore table is missing or changed")
+		default:
 			// Only the mirror copy changed: it was edited, so carry
 			// the edit back into the original.
-			if merged, ok := r.merge(p, rel, src); ok {
+			if merged, ok := r.merge(p, rel, src, edited, table); ok {
 				src = merged
 				r.Restored = append(r.Restored, rel)
 			}
-		case !mirrorSame:
-			r.reject(rel, "its original changed too; the original was kept")
 		}
-		e, err = r.build(p, rel, src)
+		if all {
+			table = nil
+		}
+		e, err = r.build(p, rel, src, table)
 		if err != nil {
 			return changed, err
 		}
@@ -234,51 +251,52 @@ func (r *Repo) sync(all bool) (changed int, err error) {
 
 // merge carries the edit made to the mirror copy of rel into its original,
 // whose current content is src. An edit that cannot be merged is set aside.
-func (r *Repo) merge(p plugin.Plugin, rel string, src []byte) ([]byte, bool) {
-	edited, err := os.ReadFile(r.MirrorPath(rel))
-	if err != nil {
-		return nil, false
-	}
-	merged, err := p.Merge(src, edited)
+func (r *Repo) merge(p plugin.Plugin, rel string, src, edited, table []byte) ([]byte, bool) {
+	merged, err := p.Merge(src, edited, table)
 	if err == nil {
 		err = writeAtomic(filepath.Join(r.Root, filepath.FromSlash(rel)), merged)
 	}
 	if err != nil {
-		r.reject(rel, err.Error())
+		r.reject(rel, edited, err.Error())
 		return nil, false
 	}
 	return merged, true
 }
 
-// reject saves the mirror copy of rel under .laconic/rejected and warns.
-func (r *Repo) reject(rel, why string) {
-	edited, err := os.ReadFile(r.MirrorPath(rel))
-	if err != nil {
-		return
-	}
+// reject saves the edited mirror copy of rel under .laconic/rejected and
+// warns.
+func (r *Repo) reject(rel string, edited []byte, why string) {
 	kept := filepath.Join(Dir, "rejected", filepath.FromSlash(rel))
 	os.MkdirAll(filepath.Dir(filepath.Join(r.Root, kept)), 0o755)
 	os.WriteFile(filepath.Join(r.Root, kept), edited, 0o644)
 	r.Warnings = append(r.Warnings, fmt.Sprintf("%s: edited mirror copy not applied (%s); saved as %s", rel, why, kept))
 }
 
-func (r *Repo) mirrorCurrent(rel string, e *Entry) bool {
+// copyState reports what became of the mirror copy of rel since the last
+// sync: edited is the copy if its content changed, table is its restore
+// table if that is still the one recorded, and current says that both are
+// as they were left.
+func (r *Repo) copyState(rel string, e *Entry) (edited, table []byte, current bool) {
 	if e.Status != Mirrored {
-		return true
+		return nil, nil, true
 	}
 	min, err := os.ReadFile(r.MirrorPath(rel))
-	if err != nil || hash(min) != e.MirrorHash {
-		return false
+	current = err == nil && hash(min) == e.MirrorHash
+	if err == nil && !current {
+		edited = min
 	}
-	table, err := os.ReadFile(r.MapPath(rel))
-	return err == nil && hash(table) == e.MapHash
+	if t, err := os.ReadFile(r.MapPath(rel)); err == nil && hash(t) == e.MapHash {
+		table = t
+	}
+	return edited, table, current && table != nil
 }
 
 // build minifies src and writes its mirror copy and restore table, after
-// checking that the two give src back exactly.
-func (r *Repo) build(p plugin.Plugin, rel string, src []byte) (*Entry, error) {
+// checking that the two give src back exactly. prev is the table of the copy
+// being replaced, if there is one to carry choices over from.
+func (r *Repo) build(p plugin.Plugin, rel string, src, prev []byte) (*Entry, error) {
 	e := &Entry{Plugin: p.Name(), Status: Passthrough, OrigHash: hash(src), OrigBytes: len(src)}
-	min, table, err := p.Minify(src)
+	min, table, err := p.Minify(src, prev, r.Options)
 	if err != nil {
 		e.Reason = "minify: " + err.Error()
 	} else if back, err := p.Restore(min, table); err != nil {
