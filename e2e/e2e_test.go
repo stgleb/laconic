@@ -4,6 +4,8 @@ package e2e
 
 import (
 	"bytes"
+	"go/scanner"
+	"go/token"
 	"io/fs"
 	"os"
 	"os/exec"
@@ -71,6 +73,23 @@ func copyRepo(t *testing.T) (root string, goFiles []string) {
 	return root, goFiles
 }
 
+// comments returns the comments in src that are not //go: directives.
+func comments(src []byte) []string {
+	fset := token.NewFileSet()
+	var s scanner.Scanner
+	s.Init(fset.AddFile("", fset.Base(), len(src)), src, nil, scanner.ScanComments)
+	var found []string
+	for {
+		_, tok, lit := s.Scan()
+		if tok == token.EOF {
+			return found
+		}
+		if tok == token.COMMENT && !strings.HasPrefix(lit, "//go:") {
+			found = append(found, lit)
+		}
+	}
+}
+
 // laconic runs the binary in root and returns its output and exit code.
 func laconic(t *testing.T, root string, args ...string) (string, int) {
 	t.Helper()
@@ -115,8 +134,11 @@ func TestInitMirrorsOwnSource(t *testing.T) {
 		if len(min) >= len(src) {
 			t.Errorf("%s: mirror is not smaller (%d >= %d)", rel, len(min), len(src))
 		}
-		if bytes.Count(min, []byte("\n")) != bytes.Count(src, []byte("\n")) {
-			t.Errorf("%s: line count changed", rel)
+		if c := comments(min); len(c) > 0 {
+			t.Errorf("%s: mirror still has comments: %q", rel, c)
+		}
+		if _, err := os.Stat(filepath.Join(root, ".laconic", "map", rel+".map")); err != nil {
+			t.Errorf("%s: no restore table", rel)
 		}
 	}
 	mustRun(t, root, "verify")
@@ -171,7 +193,7 @@ func TestEditSyncCycle(t *testing.T) {
 	if out := mustRun(t, root, "sync"); !strings.HasPrefix(out, "1 file(s) updated") {
 		t.Fatalf("sync: %s", out)
 	}
-	if !bytes.Contains(read(t, mirror), []byte("func added()int{\nreturn 42\n}")) {
+	if !bytes.Contains(read(t, mirror), []byte("func added()int{return 42}")) {
 		t.Error("mirror does not hold the edit")
 	}
 	mustRun(t, root, "verify")
@@ -179,24 +201,41 @@ func TestEditSyncCycle(t *testing.T) {
 		t.Fatalf("second sync: %s", out)
 	}
 
-	// A broken edit: the file is served unchanged and its mirror removed.
-	os.WriteFile(orig, append(edited, "func {\n"...), 0o644)
+	// An original that does not scan is served unchanged, with no mirror.
+	os.WriteFile(orig, append(edited, "var s = \"open\n"...), 0o644)
 	mustRun(t, root, "sync")
 	if _, err := os.Stat(mirror); err == nil {
-		t.Error("unparsable file still has a mirror copy")
+		t.Error("unscannable file still has a mirror copy")
 	}
 	if out := mustRun(t, root, "status"); !strings.Contains(out, "unchanged: "+rel) {
 		t.Errorf("status does not list the broken file:\n%s", out)
 	}
 
-	// Fixed again, then a damaged mirror, then a deleted original.
+	// Fixed again. Then an edit made in the mirror copy reaches the
+	// original, and everything the edit did not touch is byte-identical.
 	os.WriteFile(orig, edited, 0o644)
 	mustRun(t, root, "sync")
-	os.WriteFile(mirror, []byte("junk"), 0o644)
-	if _, code := laconic(t, root, "verify"); code != 1 {
-		t.Error("verify accepted a damaged mirror")
+	min := read(t, mirror)
+	if !bytes.Contains(min, []byte("return 42")) {
+		t.Fatal("mirror lost the function")
 	}
-	mustRun(t, root, "sync")
+	os.WriteFile(mirror, bytes.Replace(min, []byte("return 42"), []byte("return 43"), 1), 0o644)
+	if out := mustRun(t, root, "sync"); !strings.Contains(out, "merged from mirror: "+rel) {
+		t.Fatalf("sync after mirror edit:\n%s", out)
+	}
+	if want := bytes.Replace(edited, []byte("return 42"), []byte("return 43"), 1); !bytes.Equal(read(t, orig), want) {
+		t.Errorf("original after mirror edit:\n%s", read(t, orig))
+	}
+	mustRun(t, root, "verify")
+
+	// A mirror edit that does not parse is set aside and reported.
+	os.WriteFile(mirror, []byte("package plugin;func {"), 0o644)
+	if out := mustRun(t, root, "sync"); !strings.Contains(out, "warning: "+rel) {
+		t.Errorf("no warning for a bad mirror edit:\n%s", out)
+	}
+	if _, err := os.Stat(filepath.Join(root, ".laconic", "rejected", rel)); err != nil {
+		t.Error("bad mirror edit was not saved")
+	}
 	mustRun(t, root, "verify")
 	os.Remove(orig)
 	mustRun(t, root, "sync")
