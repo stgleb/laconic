@@ -344,16 +344,16 @@ func (Plugin) Retable(min, src, prev []byte) ([]byte, error) {
 	// comment that both have there is left out of it: Merge reads from
 	// the table which comments of the original the copy shows.
 	between := func(mOff, oOff int) {
-		if string(min[mEnd:mOff]) == string(src[oEnd:oOff]) {
-			mEnd, oEnd = mOff, oOff
-			return
-		}
 		var a, b []tok // the comments each has here
 		for len(mNotes) > 0 && mNotes[0].off < mOff {
 			a, mNotes = append(a, mNotes[0]), mNotes[1:]
 		}
 		for len(oNotes) > 0 && oNotes[0].off < oOff {
 			b, oNotes = append(b, oNotes[0]), oNotes[1:]
+		}
+		if string(min[mEnd:mOff]) == string(src[oEnd:oOff]) {
+			mEnd, oEnd = mOff, oOff
+			return
 		}
 		for _, pair := range common(a, b) {
 			differ(a[pair[0]].off, b[pair[1]].off)

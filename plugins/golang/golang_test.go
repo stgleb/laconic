@@ -574,3 +574,63 @@ func TestRetableLeavesSharedCommentsOut(t *testing.T) {
 		}
 	}
 }
+
+// A comment in a stretch that copy and original have alike must not be
+// carried on to the next stretch where they differ.
+func TestRetableAfterASharedStretch(t *testing.T) {
+	src := "package a\n\n// A is one.\nfunc A() {}\n\n// B is two.\nfunc B() int {\n\treturn 2 // two\n}\n\n// C is three.\nfunc C() {}\n"
+	copy := "package a\n\n// A is one.\nfunc A() {}\nfunc B()int{return 2 // two\n}\n\n// C is three.\nfunc C(){}\n"
+	table, err := p.Retable([]byte(copy), []byte(src), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if back, err := p.Restore([]byte(copy), table); err != nil || string(back) != src {
+		t.Fatalf("Restore = %q, %v", back, err)
+	}
+	merged, err := p.Merge([]byte(src), []byte(strings.Replace(copy, "// A is one.", "// A is 1.", 1)), table)
+	if want := strings.Replace(src, "// A is one.", "// A is 1.", 1); err != nil || string(merged) != want {
+		t.Errorf("Merge = %q, %v", merged, err)
+	}
+}
+
+// A statement is put in front of one that has a comment above it, and the
+// old statement changes a little too. The comment stays with the old one,
+// and is still there when the new statement is taken out again.
+func TestMergeKeepsACommentWithItsStatement(t *testing.T) {
+	src := "package a\n\nfunc F(x int) int {\n\tif x < 0 {\n\t\treturn 0\n\t}\n\n\t// Find the route\n\tif _, h := g(x); h != 0 {\n\t\treturn h\n\t}\n\treturn 1\n}\n"
+	min, table := minify(t, src)
+	const old = "if _,h:=g(x);h!=0{"
+	for _, c := range []struct{ name, new, want string }{
+		{"in front, compact", "if x>9{x=9};if n,h:=g(x);h!=0{_=n;", "\tif x > 9 {\n\t\tx = 9\n\t}\n\n\t// Find the route\n\tif n, h := g(x); h != 0 {\n\t\t_ = n\n"},
+		{"in front, laid out", "if x > 9 {\n\t\tx = 9\n\t}\n\tif n,h:=g(x);h!=0{if n > 0 {\n\t\treturn n\n\t}\n", "\tif x > 9 {\n\t\tx = 9\n\t}\n\n\t// Find the route\n\tif n, h := g(x); h != 0 {\n\t\tif n > 0 {\n"},
+		{"behind", "if n,h:=g(x);h!=0{return n};if x>9{", "\n\n\t// Find the route\n\tif n, h := g(x); h != 0 {\n\t\treturn n\n\t}\n\tif x > 9 {\n\t\treturn h\n"},
+	} {
+		if !strings.Contains(min, old) {
+			t.Fatalf("the copy has no %q: %s", old, min)
+		}
+		edited := strings.Replace(min, old, c.new, 1)
+		merged, err := p.Merge([]byte(src), []byte(edited), table)
+		if err != nil {
+			t.Fatalf("%s: %v", c.name, err)
+		}
+		if !strings.Contains(string(merged), c.want) {
+			t.Errorf("%s: want %q in:\n%s", c.name, c.want, merged)
+		}
+		if c.name == "behind" {
+			continue
+		}
+		// Now the statement in front goes again, and the rest stays.
+		table2, err := p.Retable([]byte(edited), merged, table)
+		if err != nil {
+			t.Fatal(err)
+		}
+		again := strings.Replace(edited, c.new[:strings.Index(c.new, "if n,h")], "", 1)
+		merged, err = p.Merge(merged, []byte(again), table2)
+		if err != nil {
+			t.Fatalf("%s, taken out: %v", c.name, err)
+		}
+		if want := "\t}\n\n\t// Find the route\n\tif n, h := g(x); h != 0 {\n"; !strings.Contains(string(merged), want) || strings.Contains(string(merged), "x > 9") {
+			t.Errorf("%s, taken out: want %q in:\n%s", c.name, want, merged)
+		}
+	}
+}

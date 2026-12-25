@@ -675,3 +675,18 @@ func TestNewFileIsEditedAsWritten(t *testing.T) {
 		t.Errorf("original = %q", got)
 	}
 }
+
+// A hook that breaks must come back as an error, which the command turns
+// into exit status 1: Claude Code carries on after that. A panic would
+// exit with 2, which blocks the tool call and shows the agent a stack.
+func TestAHookThatPanicsIsAnError(t *testing.T) {
+	root := repo(t, map[string]string{"a.go": src})
+	events["boom"] = func(string, event) (any, error) { panic("out of range") }
+	defer delete(events, "boom")
+	in, _ := json.Marshal(map[string]any{"cwd": root})
+	var out bytes.Buffer
+	err := Run("boom", bytes.NewReader(in), &out)
+	if err == nil || !strings.Contains(err.Error(), "out of range") || out.Len() != 0 {
+		t.Errorf("Run = %v, output %q", err, out.String())
+	}
+}

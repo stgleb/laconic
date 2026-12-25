@@ -34,6 +34,13 @@ type event struct {
 	Response json.RawMessage `json:"tool_response"`
 }
 
+// events are the hooks by name, as the command line gives it.
+var events = map[string]func(root string, ev event) (any, error){
+	"session-start": func(root string, _ event) (any, error) { return sessionStart(root) },
+	"pre-tool-use":  preToolUse,
+	"post-tool-use": postToolUse,
+}
+
 // Run handles one event, named as on the command line: session-start,
 // pre-tool-use or post-tool-use. in is the event as Claude Code describes
 // it; what Run writes to out is the answer, and no answer means "carry on".
@@ -57,17 +64,20 @@ func Run(name string, in io.Reader, out io.Writer) error {
 		return nil
 	}
 	root := strings.TrimSpace(string(top))
-	var answer any
-	switch name {
-	case "session-start":
-		answer, err = sessionStart(root)
-	case "pre-tool-use":
-		answer, err = preToolUse(root, ev)
-	case "post-tool-use":
-		answer, err = postToolUse(root, ev)
-	default:
+	handle := events[name]
+	if handle == nil {
 		return fmt.Errorf("unknown hook event %q", name)
 	}
+	answer, err := func() (answer any, err error) {
+		// An error leaves the tool call alone. A panic would not: the
+		// command would exit with 2, which blocks the call.
+		defer func() {
+			if p := recover(); p != nil {
+				err = fmt.Errorf("laconic %s hook: %v", name, p)
+			}
+		}()
+		return handle(root, ev)
+	}()
 	if err != nil || answer == nil {
 		return err
 	}

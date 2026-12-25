@@ -464,11 +464,18 @@ func (r *Repo) put(path string, data []byte) error {
 // keep leaves the mirror copy of rel as it is and writes the table that
 // turns it into src. It returns nil if the copy does not hold the code of
 // src, or the plugin cannot tell.
-func (r *Repo) keep(p plugin.Plugin, rel string, src, prev []byte) *Entry {
+func (r *Repo) keep(p plugin.Plugin, rel string, src, prev []byte) (e *Entry) {
 	k, ok := p.(plugin.Retabler)
 	if !ok {
 		return nil
 	}
+	// The original is written by now. A plugin that fails here must not
+	// stop the sync before the state says so: the copy is made again.
+	defer func() {
+		if recover() != nil {
+			e = nil
+		}
+	}()
 	min, err := os.ReadFile(r.MirrorPath(rel))
 	if err != nil {
 		return nil

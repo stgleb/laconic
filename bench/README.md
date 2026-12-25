@@ -26,7 +26,7 @@ folder given with `-w`. A summary table is printed at the end.
 
 ## Results
 
-Run on 2026-12-25 at the commit that added the Claude Code plugin, with
+Run on 2026-12-25 at the commit that made copies break long lines, with
 Go 1.27.5 on Linux, 4 cores of a 2.1 GHz Xeon. The raw numbers are in [results.json](results.json). In every
 table the figure in brackets is with short names on.
 
@@ -35,16 +35,16 @@ table the figure in brackets is with short names on.
 | | gin | caddy | fzf |
 | --- | --- | --- | --- |
 | Files mirrored | 103 of 103 | 437 of 437 | 92 of 92 |
-| Bytes saved | 28.0% (35.8%) | 38.8% (46.3%) | 31.5% (44.7%) |
+| Bytes saved | 27.8% (35.6%) | 38.7% (46.2%) | 31.3% (44.6%) |
 | Tokens, originals | 201,900 | 1,202,336 | 323,318 |
-| Tokens, mirror | 148,579 (144,285) | 768,343 (744,216) | 225,864 (219,665) |
-| Tokens saved | 26.4% (28.5%) | 36.1% (38.1%) | 30.1% (32.1%) |
-| Tokens saved, files other than `_test.go` | 43.5% (45.5%) | 45.8% (48.2%) | 32.0% (33.9%) |
+| Tokens, mirror | 148,843 (144,671) | 768,431 (744,794) | 226,166 (219,968) |
+| Tokens saved | 26.3% (28.3%) | 36.1% (38.1%) | 30.0% (32.0%) |
+| Tokens saved, files other than `_test.go` | 43.5% (45.5%) | 45.8% (48.2%) | 31.9% (33.9%) |
 | Tokens saved by removing comments only | 14.3% | 23.6% | 14.4% |
 | Restore tables, compared with the originals | 50% (68%) | 57% (76%) | 58% (89%) |
-| Lines in the mirror | 2,532 (2,608) | 15,138 (15,527) | 2,808 (2,886) |
-| Longest mirror line, bytes | 11,196 (11,114) | 17,636 (16,500) | 47,163 (29,904) |
-| Mirror bytes on lines over 2,000 bytes | 12.8% (11.3%) | 22.2% (16.4%) | 40.8% (34.7%) |
+| Lines in the mirror | 4,575 (4,330) | 25,961 (24,394) | 5,936 (5,225) |
+| Longest mirror line, bytes | 403 (1,005) | 1,229 (1,687) | 2,761 (12,460) |
+| Mirror bytes on lines over 2,000 bytes | 0.0% (0.0%) | 0.0% (0.0%) | 0.4% (3.1%) |
 
 Tokens are counted with OpenAI's `o200k_base` encoding (`count.mjs`), which
 runs offline. They are not Claude's counts, so they do not compare directly
@@ -62,11 +62,11 @@ Every mirror copy restored to its original, and none came out larger.
 
 | | gin | caddy | fzf |
 | --- | --- | --- | --- |
-| `init`, seconds | 0.20 (0.22) | 0.92 (1.01) | 0.29 (0.33) |
-| `init`, peak memory | 18 MB | 20 MB | 48 MB |
-| `sync` with nothing to do, seconds | 0.01 | 0.04 | 0.02 |
-| `verify`, seconds | 0.01 | 0.04 | 0.01 |
-| `sync` after an edit to every copy, seconds | 0.54 (0.66) | 2.71 (3.21) | 0.74 (0.89) |
+| `init`, seconds | 0.24 (0.25) | 1.03 (1.20) | 0.34 (0.37) |
+| `init`, peak memory | 20 MB | 20 MB | 48 MB |
+| `sync` with nothing to do, seconds | 0.02 | 0.04 | 0.02 |
+| `verify`, seconds | 0.01 | 0.04 | 0.02 |
+| `sync` after an edit to every copy, seconds | 0.60 (0.75) | 2.95 (3.73) | 0.86 (1.05) |
 
 Each time is the median of five runs, except the last row, which is one run.
 
@@ -104,24 +104,25 @@ project is built, vetted and tested next to an untouched copy.
 | | gin | caddy | fzf |
 | --- | --- | --- | --- |
 | Mirror builds, passes `go vet` | yes | yes | yes |
-| Tests as cloned: pass, fail, skip | 742, 2, 2 | 3040, 7, 24 | 350, 0, 5 |
-| Tests on the mirror: pass, fail, skip | 732, 12, 2 | 3040, 7, 24 | 350, 0, 5 |
-| Tests with a different outcome | 10 | 0 | 0 |
+| Tests as cloned: pass, fail, skip | 742, 2, 2 | 3041, 6, 24 | 350, 0, 5 |
+| Tests on the mirror: pass, fail, skip | 737, 7, 2 | 3041, 6, 24 | 350, 0, 5 |
+| Tests with a different outcome | 5 | 0 | 0 |
 
-The ten gin tests read their own `.go` files while they run: five serve
-`gin.go` and look for a line of it in the response, five check the stack
-trace of a panic, which quotes source lines. They fail because the file on disk
+The five gin tests read `gin.go` while they run: they serve the file and
+look for a line of it in the response. They fail because the file on disk
 is the mirror copy, which is not how laconic is used: the originals stay in
-place and are what gets compiled.
+place and are what gets compiled. With one line to a declaration, as copies
+were before, five more failed: they check the stack trace of a panic, which
+quotes source lines.
 
 The tests that fail in both trees fail for reasons of the machine: one gin
 test expects not to run as root, and caddy's proxy-protocol integration
 tests do not get the network they need.
 
 Caddy's integration tests are not steady on this machine.
-`TestACMEServerWithDefaults` failed in both trees in this run and passed in
-earlier ones. In other runs `TestReverseProxySNIPlaceHolder` failed once,
-and `TestH2ListenerWithTLS` once, in the untouched tree only.
+`TestACMEServerWithDefaults` passed in both trees in this run and failed in
+both in the one before. In other runs `TestReverseProxySNIPlaceHolder`
+failed once, and `TestH2ListenerWithTLS` once, in the untouched tree only.
 
 ## Go's own tree
 
@@ -149,12 +150,12 @@ Run on 2026-12-25 on Go 1.27.5, on the machine above.
 | | |
 | --- | --- |
 | Go files in the tree | 11,516, 100.5 MB |
-| Mirrored | 11,500, with 38.9% fewer bytes |
+| Mirrored | 11,500, with 38.7% fewer bytes |
 | Served unchanged | 16 |
-| `init` | 18 s |
+| `init` | 21 s |
 | `verify` | 1 s; every copy restores to its original |
 | The plugin's hook at the start of a session, mirror up to date | 0.5 s |
-| The plugin's hook on `Read` of a Go file | 0.5 s |
+| The plugin's hook on `Read`, `Edit`, `Write` or `Grep` of Go files | 0.5 s |
 
 The 16 are inputs to compiler tests that are wrong on purpose, such as a
 string left open, and do not scan.
@@ -238,65 +239,71 @@ each line with its number in front, in `o200k_base` tokens:
 
 | | Files | Bytes | Bytes saved | Tokens | Tokens, mirror | Tokens saved |
 | --- | --- | --- | --- | --- | --- | --- |
-| all | 6,837 | 90,058,832 | 40.1% | 38,138,193 | 22,073,833 | 42.1% |
-| standard library | 3,747 | 37,311,181 | 38.2% | 15,011,529 | 9,095,543 | 39.4% |
-| runtime | 693 | 5,026,779 | 49.0% | 1,815,196 | 878,687 | 51.6% |
-| cmd | 1,449 | 29,100,552 | 41.3% | 12,996,355 | 6,737,585 | 48.2% |
-| vendored | 948 | 18,620,320 | 39.3% | 8,315,113 | 5,362,018 | 35.5% |
-| other than test files | 5,019 | 72,187,573 | 43.3% | 30,752,096 | 17,257,282 | 43.9% |
-| test files | 1,818 | 17,871,259 | 26.9% | 7,386,097 | 4,816,551 | 34.8% |
-| copy served | 6,654 | 53,677,977 | 44.4% | 20,197,956 | 11,147,519 | 44.8% |
-| copy over the limit | 183 | 36,380,855 | 33.7% | 17,940,237 | 10,926,314 | 39.1% |
-| as the plugin serves them | 6,837 | 90,058,832 | 26.4% | 38,138,193 | 29,087,756 | 23.7% |
+| all | 6,837 | 90,058,832 | 39.9% | 38,138,193 | 22,439,186 | 41.2% |
+| standard library | 3,747 | 37,311,181 | 38.1% | 15,011,529 | 9,217,804 | 38.6% |
+| runtime | 693 | 5,026,779 | 49.0% | 1,815,196 | 890,260 | 51.0% |
+| cmd | 1,449 | 29,100,552 | 41.2% | 12,996,355 | 6,881,108 | 47.1% |
+| vendored | 948 | 18,620,320 | 39.1% | 8,315,113 | 5,450,014 | 34.5% |
+| other than test files | 5,019 | 72,187,573 | 43.2% | 30,752,096 | 17,535,283 | 43.0% |
+| test files | 1,818 | 17,871,259 | 26.7% | 7,386,097 | 4,903,903 | 33.6% |
 
-"Copy over the limit" are the files whose copy is larger than 40 KiB, which
-the plugin serves as they are; "as the plugin serves them" counts the file
-itself for those. A copy has a seventh of the lines, so it also has a
-seventh of the line numbers, which is why more tokens are saved here than
-bytes.
+A copy has a fifth of the lines, 613,345 against 2,896,923, so it also has
+a fifth of the line numbers. With one line to a declaration it was a
+seventh, and 42.1% of the tokens were saved: breaking long lines costs 0.9
+points here. The lines that are still long are string literals, which
+cannot be broken: 3% of the copies' bytes are on lines over 500 bytes, the
+longest the 1.4 MB of time zone data in `time/tzdata`.
 
 **As Claude counts.** Claude counts more tokens than `o200k_base`, and more
 for a copy than for a file, so the saving is smaller than the table has it.
-In Claude Code 2.1.358, sessions read 31 of these files whole: files picked
-at random across sizes among those the plugin serves compact, 305 KB as
-they are and 181 KB as copies. The tokens are the size of the context at
-the end, less that of a session that read nothing.
+In Claude Code 2.1.358, a Haiku 5.5 session read 31 of these files whole:
+picked at random among the files of 1.5 to 30 KB, 258 KB as they are and
+156 KB as copies. The tokens are the size of the context at the end, less
+that of a session that read nothing.
 
 | | Files | Through the plugin | Saved |
 | --- | --- | --- | --- |
-| `o200k_base` | 112,631 | 61,247 | 45.6% |
-| Claude, in a Haiku 5.5 session | 168,981 | 111,918 | 33.8% |
+| `o200k_base` | 93,688 | 52,860 | 43.6% |
+| Claude, in a Haiku 5.5 session | 143,857 | 100,449 | 30.2% |
 
-Six files read the same way came to 29,682 and 19,957 tokens on Haiku 5.5,
-and to 29,658 and 19,657 on both Sonnet 5.6 and Fable 5.2: 33% to 34%
-saved on each. The count through the plugin includes what the plugin says:
-a note at the start of the session and one with each read, of about 110
-tokens.
+The count through the plugin includes what the plugin says: a note at the
+start of the session and a line with each read, which names the copy.
 
-So Claude counted 1.50 times the `o200k_base` tokens of a file and 1.77
-times those of a copy. Carried over to the whole tree by those two numbers:
+The same 31 files read through version 0.1.1 came to 100,440 tokens. Its
+copies had one line to a declaration and its note with each read was
+longer: the line breaks cost what the shorter note saves. An earlier sample
+of 31 files, 305 KB, saved 33.8% through 0.1.1 (168,981 tokens to
+111,918), and six of those files came to 33% to 34% on Haiku 5.5,
+Sonnet 5.6 and Fable 5.2 alike. So a sample of this size places the saving
+within a few points, and the model makes no difference.
+
+In this sample Claude counted 1.54 times the `o200k_base` tokens of a file
+and 1.90 times those of a copy. Carried over to the whole tree by those two
+numbers:
 
 | | Files | Tokens | Through the plugin | Saved |
 | --- | --- | --- | --- | --- |
-| Copy served | 6,654 | 30.3 M | 20.4 M | 32.5% |
-| of these, `runtime` | 691 | 2.5 M | 1.5 M | 39% |
-| of these, other than test files | 4,890 | 22.9 M | 14.6 M | 36% |
-| of these, test files | 1,764 | 7.4 M | 5.8 M | 21% |
-| Copy over the limit, file served as it is | 183 | 26.9 M | 26.9 M | none |
-| All of `src/` | 6,837 | 57.2 M | 47.4 M | 17% |
+| All of `src/` | 6,837 | 58.6 M | 42.6 M | 27% |
+| `runtime` | 693 | 2.8 M | 1.7 M | 39% |
+| other than test files | 5,019 | 47.2 M | 33.3 M | 29% |
+| test files | 1,818 | 11.3 M | 9.3 M | 18% |
+| copy up to 40 KiB | 6,653 | 31.0 M | 21.4 M | 31% |
+| copy over 40 KiB | 184 | 27.6 M | 21.2 M | 23% |
 
-- **A few large files hold half the tokens.** The 183 files over the limit
-  are 2.7% of the files and 47% of the tokens. By their names 69 of them,
-  with 17.7 M tokens, are generated code, tables or vendored
-  (`opGen.go`, the `rewrite*.go` files, `zerrors_windows.go`), which an
-  agent has little reason to read whole; `runtime/proc.go` is among the
-  rest. With every copy served, the tree would come to 39.8 M tokens,
-  30.5% fewer.
-- **An average served file** is 4,550 tokens as it is and 3,070 as a copy.
-  The median is 1,910 and 1,240.
-- **For 919 small files the plugin costs tokens.** Their copy and its note
-  are not smaller than the file; most are under 400 bytes. Together they
-  cost 49,000 tokens more.
+- **Every file is served as a copy now.** Version 0.1.1 served the 183
+  files whose copy is over 40 KiB as they are, because such a copy could
+  only be paged by line numbers that meant nothing in the real file. They
+  are 2.7% of the files and 47% of the tokens, and the tree as a whole came
+  to 17% fewer tokens then. By their names 69 of them are generated code,
+  tables or vendored (`opGen.go`, the `rewrite*.go` files,
+  `zerrors_windows.go`); `runtime/proc.go` is among the rest. The two
+  ratios come from files of ordinary size, so the figure for these is the
+  least certain in the table.
+- **An average file** whose copy is up to 40 KiB is 4,650 tokens as it is
+  and 3,220 as a copy. The median is 1,960 and 1,230.
+- **For about 280 small files the plugin costs tokens.** Their copy and
+  the line that comes with it are not smaller than the file; most are
+  under 600 bytes. Together they cost 12,000 tokens more.
 
 **In money.** What a read costs depends on what follows it. Claude Code
 writes what it reads to the prompt cache, at twice the price of input, and
@@ -306,28 +313,32 @@ dollars per million tokens:
 
 | | Input | Cache read | Saved if nothing follows | 20 requests follow | 50 follow |
 | --- | --- | --- | --- | --- | --- |
-| Fable 5.2 | 8.00 | 0.20 | $24 | $30 | $39 |
-| Opus 5.6 | 4.00 | 0.20 | $12 | $18 | $27 |
+| Fable 5.2 | 8.00 | 0.20 | $23 | $29 | $37 |
+| Opus 5.6 | 4.00 | 0.20 | $11 | $17 | $26 |
 | Sonnet 5.6 | 2.00 | 0.10 | $6 | $9 | $13 |
-| Haiku 5.5 | 0.10 | 0.01 | $0.30 | $0.59 | $1.04 |
+| Haiku 5.5 | 0.10 | 0.01 | $0.29 | $0.57 | $1.00 |
 
-That is a third of what those reads cost: $73 to $118 on Fable 5.2, $0.91
-to $3.19 on Haiku 5.5. Haiku 5.5 costs five times as much per token once a
-prompt passes 100,000 tokens. With the 25,000 tokens a session starts
-with, 16 average files fit under that line as they are, and 24 as copies.
+That is three tenths of what those reads cost: $74 to $121 on Fable 5.2,
+$0.93 to $3.26 on Haiku 5.5. Haiku 5.5 costs five times as much per token
+once a prompt passes 100,000 tokens. With the 25,000 tokens a session
+starts with, 16 average files fit under that line as they are, and 23 as
+copies.
 
-This is the cost of reading whole files and nothing else. In the sessions
-the main README describes, agents looked at large files by ranges of lines
-and with `Grep`, and neither is served from the mirror.
+This is the cost of reading whole files and nothing else. Reads of a part
+of a file and searches with `Grep` are served from the copies as well,
+since version 0.2.0; what a whole task costs with and without the plugin
+is in the main README.
 
 ## What stands out
 
-- **A line of a mirror copy is one top-level declaration.** The longest
-  are single functions: 47,163 bytes for `Loop` in fzf's `src/terminal.go`,
-  17,636 in caddy, 11,196 in gin. Between 13% and 41% of mirror bytes sit on
-  lines longer than 2,000 bytes. An earlier format joined declarations with
-  `;`; then it was 82% to 92%, the longest line was 175,229 bytes, and the
-  token saving was 0.2 to 0.6 points lower.
+- **Lines of a mirror copy are short enough to read and search.** A
+  declaration starts a line, and a line is broken once it has reached 160
+  bytes, where a statement ends or after a comma. The longest lines left
+  are string literals and expressions with neither: 2,761 bytes in fzf,
+  1,229 in caddy, 403 in gin, and with short names the line that lists
+  them. With one line to a declaration the longest was a function of
+  47,163 bytes, and 13% to 41% of mirror bytes sat on lines over 2,000
+  bytes; breaking them costs 0.1 points of the token saving.
 - **Short names save few tokens.** They take 8 to 13 more points off the
   bytes but about 2 off the tokens.
 - **Test files gain least.** They hold few comments and many string

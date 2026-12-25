@@ -7,6 +7,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/stgleb/laconic/plugin"
+
 	_ "github.com/stgleb/laconic/plugins/golang"
 )
 
@@ -494,5 +496,48 @@ func TestNewFileStaysAsWritten(t *testing.T) {
 		if got := read(t, filepath.Join(root, Dir, "mirror", rel)); strings.Contains(got, "//") || r.Files[rel].Loose {
 			t.Errorf("%s: copy = %q", rel, got)
 		}
+	}
+}
+
+// crashing is a plugin whose Retable panics.
+type crashing struct{ plugin.Plugin }
+
+func (crashing) Retable(min, src, prev []byte) ([]byte, error) { panic("out of range") }
+
+// A plugin that fails while a copy is being kept must not stop the sync
+// half way: the original is written by then, and the state must follow.
+func TestSyncSurvivesAPluginThatPanics(t *testing.T) {
+	root := t.TempDir()
+	write(t, root, "a.go", clean)
+	r, err := Open(root, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.Sync(); err != nil {
+		t.Fatal(err)
+	}
+	write(t, root, ".laconic/mirror/a.go", "package a\nfunc F() int {\n\treturn 2\n}\n")
+	if r, err = Open(root, false); err != nil {
+		t.Fatal(err)
+	}
+	r.KeepEdits = true
+	for i, p := range r.Plugins {
+		r.Plugins[i] = crashing{p}
+	}
+	if _, err := r.Sync(); err != nil {
+		t.Fatal(err)
+	}
+	if got := read(t, filepath.Join(root, "a.go")); !strings.Contains(got, "return 2 // one") || len(r.Rejected) != 0 {
+		t.Errorf("original = %q, rejected %v", got, r.Rejected)
+	}
+	if got := read(t, filepath.Join(root, Dir, "mirror", "a.go")); got != "package a\nfunc F()int{return 2}\n" {
+		t.Errorf("copy = %q", got)
+	}
+	// And the next sync finds nothing to do.
+	if r, err = Open(root, false); err != nil {
+		t.Fatal(err)
+	}
+	if n, err := r.Sync(); n != 0 || err != nil || len(r.Rejected) != 0 {
+		t.Errorf("Sync = %d, %v, rejected %v", n, err, r.Rejected)
 	}
 }

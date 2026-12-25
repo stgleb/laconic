@@ -445,6 +445,63 @@ func settle(o, e []tok, match []int, oGap, eGap []string) {
 		}
 		return min(n, 2)
 	}
+	// anchor looks at the token next to a run seq[s:t) of tokens without
+	// a partner. The alignment pairs the first tokens of both sides, and
+	// the last, before it looks at anything else. So when a statement is
+	// put in front of one that begins alike and changes a little itself,
+	// "if a {...}; if n, ..." for "if _, ...", the old "if" is paired with
+	// the new statement's, and the comment above it goes there too. If
+	// the run holds the same token again, and the tokens up to there are
+	// whole statements, the partner is moved to that one: the nearest to
+	// the far end of the run, where the tokens line up again. With before
+	// set it is the token in front of the run, otherwise the one behind.
+	anchor := func(seq []tok, to, from []int, gap []string, before bool) {
+		for s := 0; s < len(seq); s++ {
+			if to[s] >= 0 {
+				continue
+			}
+			t := s
+			for t < len(seq) && to[t] < 0 {
+				t++
+			}
+			now, at := boundary(gap[s])+boundary(gap[t]), -1
+			switch {
+			case before && s > 0:
+				// Where the statements would begin: on a line of
+				// their own, or first in a block.
+				begin := boundary(gap[s-1])
+				if begin == 0 && (s == 1 || seq[s-2].text == "{") {
+					begin = 1
+				}
+				for k := t - 2; k >= s && begin > 0; k-- {
+					if same(seq[k], seq[s-1]) && boundary(gap[k]) > 0 && begin+boundary(gap[k]) > now {
+						at = k
+						break
+					}
+				}
+				if at >= 0 {
+					to[at], to[s-1] = to[s-1], -1
+					from[to[at]] = at
+				}
+			case !before && t < len(seq):
+				end := boundary(gap[t+1])
+				if end == 0 && (t+1 == len(seq) || seq[t+1].text == "}") {
+					end = 1
+				}
+				for k := s + 1; k < t && end > 0; k++ {
+					if same(seq[k], seq[t]) && boundary(gap[k+1]) > 0 && boundary(gap[k+1])+end > now {
+						at = k
+						break
+					}
+				}
+				if at >= 0 {
+					to[at], to[t] = to[t], -1
+					from[to[at]] = at
+				}
+			}
+			s = t
+		}
+	}
 	// slide works on a run seq[s:t) of tokens without a partner; to[i] is
 	// the partner of seq[i] and from[] the other direction.
 	slide := func(seq []tok, to, from []int, gap []string) {
@@ -490,6 +547,10 @@ func settle(o, e []tok, match []int, oGap, eGap []string) {
 			}
 			s = t
 		}
+	}
+	for _, before := range []bool{true, false} {
+		anchor(o, back, match, oGap, before)
+		anchor(e, match, back, eGap, before)
 	}
 	slide(o, back, match, oGap)
 	slide(e, match, back, eGap)
