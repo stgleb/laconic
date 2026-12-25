@@ -97,17 +97,18 @@ var lineDirectives = []string{"//go:", "//line ", "//export ", "//extern ", "// 
 // comments, plus the comments that are directives.
 //
 // A directive is a //go:, //line, //export, //extern or +build comment that
-// starts its line, a /*line comment, a comment directly above import "C", or
-// the "Output:" comment of an example test.
+// starts its line, a /*line comment, a comment directly above import "C" or
+// above "C" in a group of imports, or the "Output:" comment of an example
+// test.
 func keep(src []byte, all []tok) []tok {
 	own := make([]bool, len(all))
 	inline := make([]bool, len(all))
 	for i, t := range all {
 		switch {
-		case t.kind == token.IMPORT && i+1 < len(all) && all[i+1].text == `"C"`,
+		case t.kind == token.IMPORT && i+1 < len(all) && (all[i+1].text == `"C"` || onlyC(all[i+1:])),
 			t.text == `"C"` && i > 0 && all[i-1].kind != token.IMPORT:
 			// The cgo preamble: comments right above, with no blank line.
-			for k := i - 1; k >= 0 && all[k].kind == token.COMMENT && string(src[all[k].end():all[k+1].off]) == "\n"; k-- {
+			for k := i - 1; k >= 0 && all[k].kind == token.COMMENT && oneBreak(string(src[all[k].end():all[k+1].off])); k-- {
 				own[k] = true
 			}
 		case t.kind != token.COMMENT:
@@ -143,6 +144,46 @@ func keep(src []byte, all []tok) []tok {
 		semi = false
 	}
 	return kept
+}
+
+// oneBreak reports whether gap, the text between two tokens, puts the
+// second on the line after the first: one line break and indentation.
+func oneBreak(gap string) bool {
+	return strings.Count(gap, "\n") == 1 && strings.Trim(gap, " \t\n") == ""
+}
+
+// onlyC reports whether toks, the tokens after an import keyword, are a
+// group holding "C" and nothing else. The cgo tool takes the comment above
+// such a group for the preamble, as it does the one above import "C".
+func onlyC(toks []tok) bool {
+	var code []tok
+	for _, t := range toks {
+		if t.kind == token.COMMENT {
+			continue
+		}
+		if code = append(code, t); len(code) == 3 {
+			break
+		}
+	}
+	return len(code) == 3 && code[0].kind == token.LPAREN && code[1].text == `"C"` && code[2].kind == token.RPAREN
+}
+
+// blankLine reports whether gap, the text between two tokens, holds an
+// empty line.
+func blankLine(gap []byte) bool {
+	breaks := 0
+	for _, c := range gap {
+		switch c {
+		case '\n':
+			if breaks++; breaks == 2 {
+				return true
+			}
+		case ' ', '\t':
+		default:
+			breaks = 0
+		}
+	}
+	return false
 }
 
 // ownLine reports whether t must be alone on its line in minified text.
@@ -187,8 +228,15 @@ func (Plugin) Minify(src, prev []byte, opt plugin.Options) (min, table []byte, e
 		case i == 0:
 		case ownLine(t) || ownLine(kept[i-1]):
 			sep = "\n"
-			if before := kept[i-1].text; !ownLine(t) && (strings.HasPrefix(before, "//go:build") || strings.Contains(before, "+build")) {
+			before := kept[i-1]
+			switch {
+			case !ownLine(t) && (strings.HasPrefix(before.text, "//go:build") || strings.Contains(before.text, "+build")):
 				sep = "\n\n" // a build constraint needs a blank line after it
+			case before.kind == token.COMMENT && (t.kind == token.COMMENT || t.kind == token.IMPORT) && blankLine(gap):
+				// The cgo tool takes the comments right above
+				// import "C" for C code. One that stood apart
+				// from them, or from the import, stays apart.
+				sep = "\n\n"
 			}
 		case t.semi && t.kind != token.RPAREN && t.kind != token.RBRACE:
 			sep = ";"
@@ -285,6 +333,11 @@ func isWord(c byte) bool {
 
 // needSpace reports whether a and b would scan as something else if joined.
 func needSpace(a, b string) bool {
+	if a == "import" && b == `"C"` {
+		// The cgo tool puts `_ "unsafe"` where "C" is and leaves the rest
+		// of the line alone, so the keyword must stand apart.
+		return true
+	}
 	la, fb := a[len(a)-1], b[0]
 	if isWord(la) && isWord(fb) {
 		return true

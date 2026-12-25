@@ -56,10 +56,21 @@ Working today:
 
 Measured so far:
 
-- **Tokens**, as Claude Opus 5.6 counts them, on nine files of this
-  repository: 22.5% fewer (25,135 to 19,481). With short names on, 24.2%
-  fewer (19,061). These were counted when copies still joined declarations
-  with `;`, and have not been counted again since.
+- **Tokens**, as Claude counts them in a session: reading 31 files of Go's
+  own source tree whole took 33.8% fewer through the plugin (168,981 to
+  111,918), what the plugin itself says included. Six files gave 33% to 34%
+  on Haiku 5.5, Sonnet 5.6 and Fable 5.2 alike. Part of it is line numbers:
+  `Read` puts one in front of every line, and a copy has a seventh of the
+  lines.
+- **Across that tree**, the files the plugin serves compact come to about
+  a third fewer tokens. The files too large for that are 3% of the files
+  and hold half the tokens, so reading every file of the tree once would
+  take 17% fewer. [bench/README.md](bench/README.md#tokens) has the
+  counts and what they come to in money.
+- **Tokens without line numbers**, as Claude Opus 5.6 counts the text of
+  nine files of this repository: 22.5% fewer (25,135 to 19,481), and 24.2%
+  with short names on. These were counted when copies still joined
+  declarations with `;`.
 - **Bytes**: 39.0% fewer across the Go standard library (7,339 files, every
   one restored exactly) and 29.6% on those nine files. With short names on,
   43.7% and 35.2%.
@@ -67,6 +78,13 @@ Measured so far:
   bytes and, as OpenAI's `o200k_base` counts them, 26% to 36% fewer tokens.
   Every file restored exactly, and each project builds and passes `go vet`
   from its mirror. See [bench/README.md](bench/README.md).
+- **Go builds from its mirror.** With the copy in place of every Go file
+  under `src/` of Go 1.27.5, `make.bash` builds the compiler, the runtime,
+  the standard library and all 21 commands, `go vet std cmd` finds nothing,
+  and the standard library builds for all 47 platforms. Of 380 packages
+  with tests 355 pass; the 25 that fail read source files as
+  data or compare line numbers, and pass on the untouched tree. See
+  [bench/README.md](bench/README.md#gos-own-tree).
 
 Two things to know before relying on it:
 
@@ -251,9 +269,14 @@ LACONIC_BIN=/tmp/laconic claude --plugin-dir ./claude
   session ended with the project building, formatted, its tests and a
   held-back set of tests passing, no comment lost, and the mirror
   verifying. The binary came from release files built as the workflow
-  builds them and served from disk, checksum checked. Not tried: the
-  download from a GitHub release, long sessions, sessions that compact,
-  short names, macOS.
+  builds them and served from disk, checksum checked. On Go's own tree
+  (11,516 Go files, 100 MB) the hook at the start of a session built the
+  mirror in 21 seconds, and sessions read files through it; nothing was
+  edited there. Not tried: the download from a GitHub release, long
+  sessions, sessions that compact, short names, macOS.
+- **On a very large repository each read waits.** Every hook call looks
+  at all files for changes: 0.5 s for each `Read` of a Go file in Go's own
+  tree, 0.02 s in fzf.
 - Cloud sessions do not load plugins installed for a user, and Windows is
   not supported.
 

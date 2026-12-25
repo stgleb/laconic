@@ -104,7 +104,7 @@ inside a string.
      entries of a top-level `import`, `const`, `var` or `type` group, and
      `;` anywhere else;
    - one space where the two tokens would otherwise scan as something else
-     (`a - -b`, `x < -y`, `return nil`);
+     (`a - -b`, `x < -y`, `return nil`), and between `import` and `"C"`;
    - nothing otherwise.
 4. For each pair, if the separator differs from what stood between the two
    tokens in the source, record a splice holding the source bytes.
@@ -131,13 +131,22 @@ These comments are kept, each on its own line:
   line;
 - `//line`, when it starts in column one, which is where the compiler honours
   it;
-- any comment directly above `import "C"` with no blank line between: the cgo
-  preamble;
+- the cgo preamble: any comment directly above `import "C"`, above a `"C"`
+  entry of an import group, or above a group whose only entry is `"C"`, with
+  no blank line between;
 - the `// Output:` comment of an example test, to the end of its comment
   group, because `go test` reads the expected output from it.
 
 `/*line ...*/` is kept in place. A blank line is kept after a build
 constraint, which needs it.
+
+The cgo tool works on the text of a file, not on its syntax tree, and two
+rules are there for it alone. `import "C"` keeps its space: the tool writes
+`_ "unsafe"` where `"C"` stood, and `import_ "unsafe"` is not Go. And a kept
+comment that had a blank line between it and the next kept comment, or the
+next `import`, keeps that blank line: every comment that touches
+`import "C"` is compiled as C, so a `//go:generate` line that stood apart
+from the preamble has to stay apart.
 
 Everything else is an ordinary comment and goes to the table, including
 `//nolint` and `// Code generated ... DO NOT EDIT.`
@@ -466,7 +475,8 @@ translating the strings of `Edit`.
 
 - `plugin`: the table format, with and without names, and damaged tables.
 - `plugins/golang`: exact minified output for spacing, directives, cgo and
-  unformatted input; merge cases (change, insert, delete with and without
+  unformatted input; a build of the minified copy of a cgo file in each
+  layout the cgo tool reads a preamble from; merge cases (change, insert, delete with and without
   comments, added comments, unformatted originals); short names (what is
   chosen, what is kept from an earlier table, edits through short forms,
   rejected edits); and a run over every Go file under `GOROOT/src`, with and
@@ -487,7 +497,9 @@ translating the strings of `Edit`.
   right and a wrong checksum.
 
 Not in the test suite: an agent. The plugin was run by hand in headless
-Claude Code sessions; README.md says on what.
+Claude Code sessions; README.md says on what. Nor a build of anything as
+large as Go itself from its mirror copies: `bench/gotree.sh` does that, and
+`bench/README.md` has what it found.
 
 ## Known limits
 
@@ -508,10 +520,27 @@ Claude Code sessions; README.md says on what.
   named in `claude/.claude-plugin/plugin.json`; a version whose tag is not
   pushed and built gives it nothing to fetch and `go install` nothing to
   build.
-- **Token savings as Claude counts them are measured on one repository**
-  (this one, Claude Opus 5.6): 22.5% fewer tokens, 24.2% with short names,
-  both counted before copies were split into one declaration to a line.
-  The three projects in `bench/` are counted with an OpenAI tokenizer.
+- **Token savings as Claude counts them are measured for reading only.**
+  Sessions that read files of Go's tree whole used 33% to 34% fewer tokens
+  through the plugin, on three models; the figures for the whole tree in
+  `bench/README.md` are carried over from 31 files by two ratios. What a
+  whole task saves was not measured: in the sessions on fzf a task done by
+  ranges and `Grep` cost the same with and without the plugin. The three
+  projects in `bench/` are counted with an OpenAI tokenizer; on Go's tree
+  that tokenizer put the saving twelve points above what Claude counted.
+- **Large files hold much of a tree's tokens, and are served as they
+  are.** In Go's tree the 183 files whose copy is over 40 KiB are 3% of the
+  files and 47% of the tokens. Reading every file once takes 17% fewer
+  tokens through the plugin, and would take 30% fewer if every copy could
+  be served.
+- **Each hook call looks at the whole tree** for files that changed. That
+  is 0.02 s in a project of a hundred files and 0.5 s in Go's 11,516,
+  on every `Read` of a Go file.
+- **A copy is not the file where Go source is read as data.** A program
+  that embeds a `.go` file and reads its comments, as the vet analyzers do
+  with `doc.go`, or a test that checks its own line numbers, behaves
+  differently built from mirror copies. In use nothing is built from them:
+  it matters to the checks that put the mirror in place of the originals.
 - **A long function is a long line.** A line of a mirror copy is a whole
   top-level declaration; in the `bench/` projects the longest is 47 KB and
   13% to 41% of mirror bytes sit on lines longer than 2,000 bytes. Copies
