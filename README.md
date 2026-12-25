@@ -58,23 +58,21 @@ Working today:
 Measured so far:
 
 - **Tokens**, as Claude counts them in a session: reading 31 files of Go's
-  own source tree whole took 33.8% fewer through the plugin (168,981 to
-  111,918), what the plugin itself says included. Six files gave 33% to 34%
-  on Haiku 5.5, Sonnet 5.6 and Fable 5.2 alike. Part of it is line numbers:
-  `Read` puts one in front of every line, and a copy has a seventh of the
-  lines.
-- **Across that tree**, the files the plugin serves compact come to about
-  a third fewer tokens. The files too large for that are 3% of the files
-  and hold half the tokens, so reading every file of the tree once would
-  take 17% fewer. [bench/README.md](bench/README.md#tokens) has the
-  counts and what they come to in money.
+  own source tree whole took 30.2% fewer through the plugin (143,857 to
+  100,449), what the plugin itself says included. Another sample of 31
+  files gave 33.8%, and six of those 33% to 34% on Haiku 5.5, Sonnet 5.6
+  and Fable 5.2 alike. Part of it is line numbers: `Read` puts one in
+  front of every line, and a copy has a fifth of the lines.
+- **Across that tree**, carried over from the 31 files, reading every file
+  once would take about 27% fewer tokens.
+  [bench/README.md](bench/README.md#tokens) has the counts and what they
+  come to in money.
 - **Tokens without line numbers**, as Claude Opus 5.6 counts the text of
   nine files of this repository: 22.5% fewer (25,135 to 19,481), and 24.2%
   with short names on. These were counted when copies still joined
   declarations with `;`.
-- **Bytes**: 39.0% fewer across the Go standard library (7,339 files, every
-  one restored exactly) and 29.6% on those nine files. With short names on,
-  43.7% and 35.2%.
+- **Bytes**: 39.8% fewer across the standard library of Go 1.27.5 (8,095
+  files, every one restored exactly), and 44.9% with short names on.
 - **Three outside projects** (gin, caddy, fzf; 632 files): 28% to 39% fewer
   bytes and, as OpenAI's `o200k_base` counts them, 26% to 36% fewer tokens.
   Every file restored exactly, and each project builds and passes `go vet`
@@ -86,6 +84,18 @@ Measured so far:
   with tests 355 pass; the 25 that fail read source files as
   data or compare line numbers, and pass on the untouched tree. See
   [bench/README.md](bench/README.md#gos-own-tree).
+
+- **A working session on small files comes out even.** Ten messages that
+  add a feature to [chi](https://github.com/go-chi/chi) (93 Go files; the
+  two it works in are 17 and 22 KB), on Sonnet 5.6, cost $0.98, $1.06 and
+  $1.18 without the plugin and $1.01 with it. Without it the agent read
+  200 lines at a time, 39,000 to 49,000 characters in all; with it, it
+  read the copies whole, 27,000. Reading is a small part of such a
+  session: most of the cost is what the agent writes, and the context it
+  carries from step to step. One session does not show a saving. The
+  session before it cost $1.27, because the agent read each file a second
+  time by the copy's path before editing; each `Read` now says that is
+  not needed.
 
 Two things to know before relying on it:
 
@@ -138,8 +148,8 @@ claude plugin list        # shows laconic@laconic, enabled
 ls .laconic               # in the repository, after the first session
 ```
 
-Then ask Claude to read a Go file: what it gets has no comments and one
-declaration to a line.
+Then ask Claude to read a Go file: what it gets has no comments and
+several statements to a line.
 
 ### What happens in a session
 
@@ -156,7 +166,8 @@ changes that. laconic alone reads and writes the real files.
   with `Read` at that number. Files of other kinds are not in the mirror:
   if some of them match too, a note names them.
 - **To change a file** the agent edits or writes the compact copy,
-  `.laconic/mirror/<same path>`; each `Read` says where that is. The
+  `.laconic/mirror/<same path>`; each `Read` says where that is, and that
+  the copy counts as read. The
   change is merged into the real file at once, which keeps its comments
   and layout. A change that cannot be merged is undone and the agent is
   told why. An `Edit` or `Write` that names the real file is sent to the
@@ -292,11 +303,19 @@ LACONIC_BIN=/tmp/laconic claude --plugin-dir ./claude
   the plugin as installed, with nothing cached: the binary came from the
   GitHub release, checksum checked, and a fix made through the copy landed
   in the real file with its comments. `go install` of that version works
-  too. Not tried: long sessions, sessions that compact, short names,
-  macOS.
-- **On a very large repository each read waits.** Every hook call looks
-  at all files for changes: 0.5 s for each `Read` of a Go file in Go's own
-  tree, 0.02 s in fzf.
+  too. All of that was with releases 0.1.x, which served only whole reads
+  from the copy. Version 0.2.0, which serves every read and search from it
+  and refuses the shell commands above, was tried with Haiku 5.5 on a
+  ten-step script in a small project, and with Sonnet 5.6 in three
+  sessions of ten messages that add a feature to
+  [chi](https://github.com/go-chi/chi) (93 Go files). The first of those
+  found a crash in the plugin, which is fixed and has a test; the two
+  after it ran without a failed hook, and all three ended with chi
+  building, its tests and a held-back set passing, and the mirror
+  verifying. Not tried: sessions that compact, short names, macOS.
+- **On a very large repository each call waits.** Every hook call looks
+  at all files for changes, and a `Read`, `Edit`, `Write`, `Grep` or shell
+  command makes one or two: 0.5 s each in Go's own tree, 0.02 s in fzf.
 - Cloud sessions do not load plugins installed for a user, and Windows is
   not supported.
 

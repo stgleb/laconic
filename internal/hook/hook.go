@@ -236,7 +236,7 @@ func file(root string, ev event) (any, error) {
 	input["file_path"] = copy
 	switch ev.Tool {
 	case "Read":
-		return redirect(input, "laconic: compact copy of "+rel+". To change it, Edit "+copy), nil
+		return redirect(input, "laconic: compact copy of "+rel+". To change it, Edit "+copy+", with no other Read first."), nil
 	case "Edit":
 		// Claude Code found the text in the real file. It is of use
 		// only if the copy holds it too, where the Edit will run.

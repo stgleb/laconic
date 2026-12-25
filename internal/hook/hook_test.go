@@ -133,8 +133,10 @@ func TestReadIsPointedAtTheMirrorCopy(t *testing.T) {
 	}
 	// An Edit has to name the copy: Claude Code looks for the text to
 	// replace in the file the agent names, before any hook is asked. So
-	// each Read says where the copy is, in a line.
-	if note, _ := s["additionalContext"].(string); !strings.Contains(note, mirror) || len(note) > len(mirror)+len("x/a.go")+60 {
+	// each Read says where the copy is, in a line. It also says that the
+	// copy is read by now: an agent that was not told read it again by
+	// its own path before the Edit, and paid for the file twice.
+	if note, _ := s["additionalContext"].(string); !strings.Contains(note, mirror) || !strings.Contains(note, "no other Read") || len(note) > len(mirror)+len("x/a.go")+80 {
 		t.Errorf("note = %q", note)
 	}
 	if _, decided := s["permissionDecision"]; decided {

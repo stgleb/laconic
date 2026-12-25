@@ -228,7 +228,14 @@ is left as it is. The steps below then see real names only.
 3. Settle ambiguous alignments. Removing `func B() {...}` in front of
    `func C` can equally be read as removing `B() {...} func`. Each run of
    removed or added tokens is moved to the reading whose ends fall on line or
-   statement boundaries.
+   statement boundaries. One reading cannot be reached by moving a run:
+   `if a {...}; if n, h := f()` for `if _, h := f()` pairs the old `if`
+   with the new statement's, because the common start is paired first, and
+   the `n` in the way stops the run from moving. So the pairing of the
+   token next to a run is moved to the same token inside the run when the
+   tokens in between are whole statements. Otherwise the comment above the
+   old statement goes to the new one, and is lost when that is taken out
+   again.
 4. Write the edited tokens. Between two that were neighbours in the original,
    write the original gap. So code the edit did not touch comes back exactly.
 5. At the edges of an edit, a comment stays with the token it belongs to: the
@@ -473,7 +480,8 @@ SessionStart         hookSpecificOutput.additionalContext
 PreToolUse Read,     hookSpecificOutput.updatedInput
            Write,      the call's input with file_path set to the copy
            Edit      Read only: hookSpecificOutput.additionalContext
-                       one line: the copy's path, for changes
+                       one line: the copy's path, for changes, and
+                       that it needs no second Read
                      Edit only, text not in the copy:
                        permissionDecision "deny", with the copy's path
 PreToolUse Grep      hookSpecificOutput.updatedInput
@@ -598,7 +606,13 @@ writes it from the text of its first.
   shows the reason to the agent. By then the copy is rebuilt from the
   original.
 - A failing hook exits 1, which Claude Code treats as "carry on": a broken
-  laconic never blocks a tool call.
+  laconic never blocks a tool call. A panic would exit with 2, which does
+  block, and shows the agent a stack: `Run` turns it into an error. A
+  plugin that panics while a copy is being kept makes `Sync` rebuild that
+  copy and carry on, since the original is written by then and the state
+  has to follow. Both were learned from a session in which `Retable`
+  failed: every later call reported a change as not applied that was, and
+  the agent wrote programs to check the files behind the plugin's back.
 
 ## Tests
 
