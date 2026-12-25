@@ -1,5 +1,5 @@
-# Checks every change to the code: the test suite, and a build of Go itself
-# from laconic's mirror copies of the official Go source.
+# Checks every change to the code in three ways: the tests, laconic on its
+# own source, and laconic on the official Go repository.
 name: ci
 
 on:
@@ -17,13 +17,18 @@ concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
 
+defaults:
+  run:
+    shell: bash
+
 env:
-  # The Go release whose source is fetched, mirrored and built. The same
-  # release builds laconic and starts the build of that source.
+  # The Go release whose source the benchmark fetches, mirrors and builds.
+  # The same release runs the tests and starts that build.
   GO_VERSION: "1.27.5"
 
 jobs:
-  test:
+  tests:
+    name: Tests
     # A pull request from a branch of this repository is checked by its push.
     if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository
     runs-on: ubuntu-latest
@@ -36,10 +41,39 @@ jobs:
       - name: Check formatting
         run: test -z "$(gofmt -l .)"
       - run: go vet ./...
-      - run: go test ./...
+      # The end-to-end tests are the next job.
+      - name: Unit tests
+        run: go test $(go list ./... | grep -v '/e2e$')
 
-  gotree:
-    name: Go built from its mirror
+  self-mirror:
+    name: Self-mirroring
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: ${{ env.GO_VERSION }}
+      # Builds the binary and mirrors a copy of this repository with it. The
+      # mirror copies are built, vetted and tested in place of the source,
+      # and edits are sent both ways. The plugin's files are checked too.
+      - name: Build, vet and test laconic from its own mirror copies
+        run: go test ./e2e
+      - name: Mirror this checkout
+        run: |
+          go build -o "$RUNNER_TEMP/laconic" ./cmd/laconic
+          "$RUNNER_TEMP/laconic" sync
+          "$RUNNER_TEMP/laconic" verify
+          {
+            echo "### laconic on its own source"
+            echo '```'
+            "$RUNNER_TEMP/laconic" status | tail -2
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  go-repo:
+    name: Benchmark on the Go repository
     if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository
     runs-on: ubuntu-latest
     timeout-minutes: 45
@@ -48,13 +82,29 @@ jobs:
       - uses: actions/setup-go@v5
         with:
           go-version: ${{ env.GO_VERSION }}
+      # The Go source is fetched here, for this run. None of it is kept in
+      # this repository.
       - name: Fetch the Go repository at that release
         run: git clone --depth 1 --branch "go$GO_VERSION" https://github.com/golang/go "$RUNNER_TEMP/go"
       # Mirrors the tree, puts the copy in place of every Go file under
-      # src/, then builds Go with make.bash, builds every command, vets
-      # the standard library and runs a program with the result.
-      - name: Mirror it and build Go from the copies
-        run: bench/gotree.sh -s "$RUNNER_TEMP/go" -w "$RUNNER_TEMP/gotree"
+      # src/, builds Go with make.bash, builds every command, vets the
+      # standard library, runs a program with the result, counts tokens.
+      - name: Mirror it, build Go from the copies, count tokens
+        run: bench/gotree.sh -s "$RUNNER_TEMP/go" -w "$RUNNER_TEMP/gotree" --tokens | tee "$RUNNER_TEMP/gotree.txt"
+      - name: Report
+        if: always()
+        run: |
+          test -f "$RUNNER_TEMP/gotree.txt" || exit 0
+          {
+            echo "### Go $GO_VERSION from its mirror copies"
+            echo '```'
+            grep -v '^|' "$RUNNER_TEMP/gotree.txt" || true
+            echo '```'
+            if grep -q '^|' "$RUNNER_TEMP/gotree.txt"; then
+              echo "### Tokens of the Go files under src/, as Read returns them (o200k_base)"
+              grep '^|' "$RUNNER_TEMP/gotree.txt"
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v4
         if: failure()
         with:

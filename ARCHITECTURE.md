@@ -499,10 +499,11 @@ translating the strings of `Edit`.
 Not in the test suite: an agent. The plugin was run by hand in headless
 Claude Code sessions; README.md says on what.
 
-The `ci` workflow runs the suite on every push, and one check that is too
-large for it: `bench/gotree.sh` clones the official Go repository at a
-release, mirrors it, and builds Go from the mirror copies, every command
-included. `bench/README.md` has what that found when it was first run.
+The `ci` workflow runs the suite on every push, the unit tests in one job
+and `e2e` in another, and a third job that is too large for the suite: it
+clones the official Go repository at a release, and `bench/gotree.sh`
+mirrors it and builds Go from the mirror copies, every command included.
+`bench/README.md` has what that found when it was first run.
 
 ## Known limits
 

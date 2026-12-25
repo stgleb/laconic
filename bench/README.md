@@ -130,7 +130,8 @@ mirror copy in place of every Go file under `src/`, and builds Go from the
 result with `make.bash`: compiler, linker, runtime, standard library and
 commands. With `-s` it takes another tree, such as a clone of the Go
 repository at a release tag. The `ci` workflow runs it that way on every
-push, on a clone it makes for the run.
+push, on a clone it makes for the run, and puts what it prints on the
+run's summary page.
 
 ```sh
 bench/gotree.sh                           # mirror, build and vet: about 6 minutes

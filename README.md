@@ -429,11 +429,18 @@ bench/gotree.sh        # builds Go itself from its mirror copies; see bench/READ
 ```
 
 Every push that changes more than documentation is checked by the `ci`
-workflow: formatting, `go vet`, the whole test suite, and `bench/gotree.sh`
-on the official Go repository. The workflow clones that repository on the
-runner, at the release named in `.github/workflows/ci.yml`, mirrors it, and
-builds Go's compiler, runtime, standard library and commands from the
-copies. Go's source is fetched for the run only; none of it is kept here.
+workflow, in three jobs:
+
+- **Tests**: formatting, `go vet` and the unit tests.
+- **Self-mirroring**: the end-to-end tests, which mirror this repository
+  with its own binary and build, vet and test the copies in place of the
+  source; then the checkout itself is mirrored and verified.
+- **Benchmark on the Go repository**: `bench/gotree.sh` on the official Go
+  repository, which the job clones on the runner at the release named in
+  `.github/workflows/ci.yml`. The tree is mirrored, Go's compiler, runtime,
+  standard library and commands are built from the copies, and the sizes,
+  times and token counts go on the run's summary page. Go's source is
+  fetched for the run only; none of it is kept here.
 
 This repository uses laconic on itself: `laconic.json` is checked in, and the
 end-to-end tests build, vet and test the minified copy of our own source in
