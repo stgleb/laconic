@@ -7,7 +7,7 @@ mirror that applies plugins to a repository. A small CLI sits on top.
 cmd/laconic        CLI: init, sync, status, verify
 internal/mirror    walks the repo, owns .laconic/, decides which side is stale
 plugin             the Plugin interface, the registry, the restore-table format
-plugins/golang     the Go plugin: minify, restore, merge
+plugins/golang     the Go plugin: minify, restore, merge, short names
 e2e                end-to-end tests against this repo's own source
 ```
 
@@ -33,11 +33,16 @@ is merged into the original instead (see Merge below).
 type Plugin interface {
 	Name() string                                  // "go", as in laconic.json
 	Match(rel string) bool                         // does it handle the path?
-	Minify(src []byte) (min, table []byte, err error)
+	Minify(src, prev []byte, opt Options) (min, table []byte, err error)
 	Restore(min, table []byte) ([]byte, error)     // exact, unedited copies
-	Merge(orig, edited []byte) ([]byte, error)     // edited copies
+	Merge(orig, edited, table []byte) ([]byte, error) // edited copies
 }
 ```
+
+`prev` is the table of the copy being replaced, or nil; what it records is
+kept, so a copy changes only where its original did. `Options` carries the
+settings of `laconic.json`, today only `ShortNames`. `Merge` gets the table
+that was made together with the copy that was edited.
 
 Plugins are compiled into the binary and add themselves to the registry from
 an `init` function, the way `database/sql` drivers do. `cmd/laconic` pulls one
@@ -57,6 +62,11 @@ Encoded as varints: the count, then for each splice the distance from the end
 of the previous one, the number of bytes to drop, the length of the insert,
 and the insert itself. `ApplyTable` walks the list once and fails if the table
 does not fit the text.
+
+After the splices a table can hold names: pairs of a short form and the
+identifier it stands for, each string with its length in front. `ApplyTable`
+skips them and `TableNames` reads them. A table without names is the same
+bytes as before names existed.
 
 ## The Go plugin
 
@@ -104,9 +114,52 @@ constraint, which needs it.
 Everything else is an ordinary comment and goes to the table, including
 `//nolint` and `// Code generated ... DO NOT EDIT.`
 
+### Short names
+
+With `"shortNames": true`, `assign` (`names.go`) chooses identifiers that
+the copy writes in a shorter form.
+
+- **Which.** A spelling the file declares: function, method, type, field,
+  interface method, constant, variable, parameter, result, receiver, type
+  parameter, label. `decls` collects them from the syntax tree, so a file
+  that does not parse gets no new short forms. Never `_`, a predeclared
+  identifier, the package name or an import name.
+- **Spellings, not objects.** Every identifier token with a chosen spelling
+  is rewritten, whatever it refers to. The pairing is one to one within the
+  file, so no type information is needed and the way back is a lookup.
+- **Order.** Most uses in the file first; ties go to the longer name, then
+  alphabetically.
+- **Short forms.** `a`-`z` for unexported names and `A`-`Z` for exported
+  ones, then a letter and one or two of `[a-z0-9]`. Never a keyword, a
+  predeclared identifier, a spelling the file uses, or one side of an
+  earlier pair.
+- **It must pay.** `uses*(len(long)-len(short)) > 2*(len(long)+len(short)+2)`:
+  the saving is twice the bytes of the entry `short=long`. Counted in
+  tokens on this repository, twice did better than once (2.2% against 1.7%
+  fewer); with no entry to pay for it would be 7.3%.
+
+The copy starts with one line, `//laconic:names a=total B=Config`, listing
+the short forms it uses. It is for the reader; nothing reads it back.
+
+The pairs are stored in the restore table, and they are permanent:
+
+- A new copy of the file keeps every pair of `prev`, also when the name has
+  left the file. A short form never comes to mean something else, so what a
+  reader learned from an earlier copy stays true.
+- A name without a pair is treated as above and takes the next free form.
+- A name the file gains that is already somebody's short form gets a pair
+  of its own, even if that makes it longer, so the copy stays unambiguous.
+- Only `laconic init` starts over, by passing no `prev`.
+
+Restoring is still splicing. Each rewritten identifier adds a splice that
+holds its real spelling, and the first line is a splice that drops it.
+
 ### Merge
 
-Merge takes the original and an edited mirror copy.
+Merge takes the original, an edited mirror copy, and the copy's table. If
+the table records names, the names line is cut from the copy first and every
+identifier that is a short form is replaced by its name; one typed in full
+is left as it is. The steps below then see real names only.
 
 1. Scan both. Take the content tokens of each: no semicolons, and for the
    original no ordinary comments. What lies between two content tokens is a
@@ -130,6 +183,13 @@ Merge takes the original and an edited mirror copy.
    header.
 7. The result must format (first case) or scan and parse (second case), or
    Merge fails and the edit is rejected.
+8. With names in the table, the declarations of the result are compared
+   with those of the original (`taken`). A name that has a short form may
+   not be declared as something it was not: a second time at package level,
+   as a method or field if it was none, as a parameter or variable if it
+   was none. Such an edit most likely took a short form for a free name, and
+   it is rejected with a message that says which. Another variable under a
+   name that is one already, `err` for example, passes.
 
 Merging an unedited copy returns the original unchanged; the tests check
 this across the standard library.
@@ -139,7 +199,7 @@ this across the standard library.
 On disk:
 
 ```
-laconic.json               enabled plugins (committed)
+laconic.json               enabled plugins and settings (committed)
 .laconic/
   .gitignore               "*", so the folder ignores itself
   state.json               one entry per source file
@@ -161,23 +221,29 @@ are skipped; outside git the tree is walked directly.
 ### Sync
 
 For each file a plugin matches, `Sync` compares the current hashes with the
-recorded ones. A missing or altered table counts as a changed mirror.
+recorded ones.
 
 ```
-original changed?   mirror changed?   action
-no                  no                nothing
-yes                 no                rebuild copy and table from the original
-no                  yes               Merge the copy into the original, rebuild
-yes                 yes               keep the original, save the copy under
-                                      rejected/, warn, rebuild
+original changed?   copy edited?   action
+no                  no             nothing, unless the table is gone: rebuild
+yes                 no             rebuild copy and table from the original
+no                  yes            Merge the copy into the original, rebuild
+yes                 yes            keep the original, save the copy under
+                                   rejected/, warn, rebuild
 ```
+
+An edited copy whose table is missing or altered is not merged: the table
+says which names the copy shortened. It is saved under `rejected/` like any
+other edit that cannot be applied.
 
 Rebuilding means: minify, restore, compare with the original, and either
-write copy and table or mark the file `passthrough`. If Merge fails, the
-original is not touched and the copy is saved under `rejected/`.
+write copy and table or mark the file `passthrough`. The table being
+replaced is handed to `Minify` as `prev` if it is intact. If Merge fails,
+the original is not touched and the copy is saved under `rejected/`.
 
-`init` rebuilds every copy even when nothing changed, which is what to run
-after the minifier itself changes; state does not record a minifier version.
+`init` rebuilds every copy from nothing, with no `prev`, even when nothing
+changed. That is what to run after the minifier or `laconic.json` changes;
+state records neither a minifier version nor the settings.
 
 All writes go through a temporary file and a rename.
 
@@ -189,26 +255,39 @@ original.
 
 ## Tests
 
+- `plugin`: the table format, with and without names, and damaged tables.
 - `plugins/golang`: exact minified output for spacing, directives, cgo and
   unformatted input; merge cases (change, insert, delete with and without
-  comments, added comments, unformatted originals); and a run over every Go
-  file under `GOROOT/src` checking exact restore, an unchanged syntax tree,
-  and an identity merge.
+  comments, added comments, unformatted originals); short names (what is
+  chosen, what is kept from an earlier table, edits through short forms,
+  rejected edits); and a run over every Go file under `GOROOT/src`, with and
+  without short names, checking exact restore, an unchanged syntax tree, an
+  identity merge, and that a copy made again with its own table is the same.
 - `internal/mirror`: sync in every row of the table above, lost tables,
-  deletions.
+  deletions, and the same with short names on.
 - `e2e`: builds the binary and runs it on a copy of this repository. It
   checks that every one of our files is mirrored without comments, that the
   minified copy builds, vets and passes its own unit tests in place of the
-  originals, and that edits travel both ways.
+  originals, that edits travel both ways, and that short names make the
+  mirror smaller and carry an edit back under the real name.
 
 ## Known limits
 
 - **Agent integration is not built.** The plan is Claude Code hooks that
   replace the output of `Read` with the minified text and merge `Edit`
   results back. The hook behavior this relies on has not been tested.
-- **Token savings are unmeasured.** Savings are known in bytes only.
+- **Token savings are measured on one repository and one tokenizer** (this
+  one, Claude Opus 5.6): 22.5% fewer tokens, 24.2% with short names.
+- **Short names give up a check.** A name is short only in the file that
+  declares it, so such copies do not compile, and the test that builds and
+  runs the mirror in place of the originals covers copies without them.
+- **Short names can put an odd name into the original.** A short form used
+  for a new variable is accepted when its name is a variable already, and
+  the new variable then carries that name. A short form mentioned in a
+  comment or string the agent types is copied as typed.
 - **Tables are large.** A table holds everything removed, so `.laconic/` is
-  roughly as big as the source tree.
+  roughly as big as the source tree; with short names it also holds the
+  real spelling of every identifier that was rewritten.
 - **Merge alignment is quadratic** in the size of the edited region and
   gives up above about 16 million token pairs, treating the whole region as
   rewritten; comments inside it are then lost.
