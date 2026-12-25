@@ -6,88 +6,133 @@ mirror that applies plugins to a repository. A small CLI sits on top.
 ```
 cmd/laconic        CLI: init, sync, status, verify
 internal/mirror    walks the repo, owns .laconic/, decides which side is stale
-plugin             the Plugin interface and the registry
-plugins/golang     the Go plugin: go/scanner to minify, go/format to restore
+plugin             the Plugin interface, the registry, the restore-table format
+plugins/golang     the Go plugin: minify, restore, merge
 e2e                end-to-end tests against this repo's own source
 ```
 
 Only the standard library is used.
 
-## The core idea: the formatter is the inverse
+## The core idea: minified text plus a restore table
 
-A plugin has two operations:
+A minified copy leaves things out. Whatever it leaves out is written to a
+restore table, so that
 
-- `Minify` removes whitespace the language does not need.
-- `Restore` runs the language's standard formatter.
+> `Restore(Minify(src)) == src`, byte for byte, for every mirrored file.
 
-If a file is already in standard formatting, `Restore(Minify(src))` gives back
-`src` exactly. That one property is what makes the scheme safe, and the mirror
-checks it for every file rather than assuming it:
+The mirror checks this for each file when it builds the copy. Restoring is
+splicing: no parser and no formatter is involved, so it works the same for
+files in any formatting.
 
-> A file is mirrored only if `Restore(Minify(src)) == src`, byte for byte.
-
-Anything that fails the check is served unchanged. So a mirror copy never
-stands for a file it cannot reproduce, and an edit to a mirror copy can be
-turned back into a normally formatted file by running `Restore` on it.
-
-This also means a new language needs a canonical formatter to fit in. Go has
-gofmt; a JavaScript plugin would lean on Prettier in the same way.
+Editing is a separate problem. An edited copy no longer fits its table, so it
+is merged into the original instead (see Merge below).
 
 ## Plugins
 
 ```go
 type Plugin interface {
-	Name() string                        // "go", as written in laconic.json
-	Match(rel string) bool               // does this plugin handle the path?
-	Minify(src []byte) ([]byte, error)
-	Restore(min []byte) ([]byte, error)
+	Name() string                                  // "go", as in laconic.json
+	Match(rel string) bool                         // does it handle the path?
+	Minify(src []byte) (min, table []byte, err error)
+	Restore(min, table []byte) ([]byte, error)     // exact, unedited copies
+	Merge(orig, edited []byte) ([]byte, error)     // edited copies
 }
 ```
 
 Plugins are compiled into the binary and add themselves to the registry from
 an `init` function, the way `database/sql` drivers do. `cmd/laconic` pulls one
-in with a blank import. Which plugins run in a given repository is decided by
+in with a blank import. Which plugins run in a repository is decided by
 `laconic.json`.
+
+### The restore table
+
+The format is shared by all plugins (`plugin/table.go`). A table is an
+ordered list of splices:
+
+```
+(offset in the minified text, bytes to drop there, original bytes to put there)
+```
+
+Encoded as varints: the count, then for each splice the distance from the end
+of the previous one, the number of bytes to drop, the length of the insert,
+and the insert itself. `ApplyTable` walks the list once and fails if the table
+does not fit the text.
 
 ## The Go plugin
 
-`Minify` works on tokens from `go/scanner`, not on text, so it never looks
-inside a string or a comment.
+### Minify
 
-1. Scan the file into tokens, dropping the semicolons the scanner inserts by
-   itself.
-2. For each token, record how many newlines came before it and its column.
-3. Write the tokens back out with the same newlines, no indentation, and no
-   space between tokens on a line unless one is needed.
-4. Scan the output again and require the same token sequence. If it differs,
-   `Minify` fails and the file is not mirrored.
+Minify works on tokens from `go/scanner`, never on text, so it does not look
+inside a string.
 
-**When a space is needed.** Two tokens need a space if joining them would
-scan as something else: `a - -b`, `x < -y`, `a / *p`, `return nil`. Common
-cases are decided by a fast rule; the rest by scanning the joined pair.
+1. Scan the file, comments included, noting where the scanner inserted a
+   semicolon by itself.
+2. Decide which tokens are kept: everything except comments, plus the
+   comments that are directives.
+3. Write the kept tokens with a separator chosen per pair:
+   - a line break around a directive;
+   - `;` where the scanner had inserted a semicolon, unless `)` or `}`
+     follows;
+   - one space where the two tokens would otherwise scan as something else
+     (`a - -b`, `x < -y`, `return nil`);
+   - nothing otherwise.
+4. For each pair, if the separator differs from what stood between the two
+   tokens in the source, record a splice holding the source bytes.
+5. Check the result: it must scan to the same tokens apart from semicolons,
+   and must parse if the source parses. Otherwise Minify fails and the file
+   is served unchanged.
 
-**What is kept byte for byte.** Every newline, including blank lines; every
-comment; every string and raw-string literal. Keeping newlines keeps line
-numbers, which matters because compiler and test output refers to them.
+String and raw-string literals are copied byte for byte, line breaks
+included.
 
-**Comments keep some indentation.** gofmt makes two decisions from a comment's
-column:
+### Directives
 
-- a comment before a `case` label is aligned with the label only if their
-  columns are equal;
-- an unindented comment directly above code is treated as a doc comment and
-  reformatted.
+These comments are kept, each on its own line:
 
-Stripping all indentation changes both, and broke the round trip for about
-12% of standard-library files. So a run of comment lines, and the code line
-right after it, keep just enough leading tabs to preserve the order of their
-columns, with column zero staying at zero. With that rule all 6,223
-gofmt-clean files in the standard library round-trip.
+- `//go:...`, `//export`, `//extern`, `// +build`, when the comment starts its
+  line;
+- `//line`, when it starts in column one, which is where the compiler honours
+  it;
+- any comment directly above `import "C"` with no blank line between: the cgo
+  preamble;
+- the `// Output:` comment of an example test, to the end of its comment
+  group, because `go test` reads the expected output from it.
 
-`Restore` is `go/format.Source`.
+`/*line ...*/` is kept in place. A blank line is kept after a build
+constraint, which needs it.
 
-Files with carriage returns are rejected by `Minify`, because the scanner
-strips them and gofmt would not put them back.
+Everything else is an ordinary comment and goes to the table, including
+`//nolint` and `// Code generated ... DO NOT EDIT.`
+
+### Merge
+
+Merge takes the original and an edited mirror copy.
+
+1. Scan both. Take the content tokens of each: no semicolons, and for the
+   original no ordinary comments. What lies between two content tokens is a
+   gap. In the original a gap holds spacing, line breaks and comments.
+2. Line the two token sequences up with a longest common subsequence, after
+   trimming the common start and end.
+3. Settle ambiguous alignments. Removing `func B() {...}` in front of
+   `func C` can equally be read as removing `B() {...} func`. Each run of
+   removed or added tokens is moved to the reading whose ends fall on line or
+   statement boundaries.
+4. Write the edited tokens. Between two that were neighbours in the original,
+   write the original gap. So code the edit did not touch comes back exactly.
+5. At the edges of an edit, a comment stays with the token it belongs to: the
+   rest of a token's line is that token's, the lines above a token are the
+   next token's. Deleting a function takes its doc comment along and leaves
+   the next function's alone. A blank line that was there is kept.
+6. New tokens are written as typed. If the original was gofmt-formatted, gofmt
+   runs over the result and only has work to do around the edit. If it was
+   not, nothing is reformatted: a `;` between new statements becomes a line
+   break at the indentation in force, except inside a `for`, `if` or `switch`
+   header.
+7. The result must format (first case) or scan and parse (second case), or
+   Merge fails and the edit is rejected.
+
+Merging an unedited copy returns the original unchanged; the tests check
+this across the standard library.
 
 ## The mirror
 
@@ -99,70 +144,74 @@ laconic.json               enabled plugins (committed)
   .gitignore               "*", so the folder ignores itself
   state.json               one entry per source file
   mirror/<same path>       the minified copy
-  rejected/<same path>     mirror edits that could not be applied
+  map/<same path>.map      its restore table
+  rejected/<same path>     mirror edits that were not applied
 ```
 
 The folder name starts with a dot on purpose: the Go tool skips such
 directories, so `go build ./...` and `go test ./...` never see the copies.
 
-Each `state.json` entry records the plugin, the status (`mirrored` or
-`passthrough` with a reason), the SHA-256 of the original and of the mirror
-copy as of the last sync, and both sizes.
+Each `state.json` entry records the plugin, the status (`mirrored`, or
+`passthrough` with a reason), the SHA-256 of the original, of the mirror copy
+and of the table as of the last sync, and both sizes.
 
 Files are listed with `git ls-files -co --exclude-standard`, so ignored files
 are skipped; outside git the tree is walked directly.
 
 ### Sync
 
-For each file a plugin matches, `Sync` compares both current hashes with the
-recorded ones:
+For each file a plugin matches, `Sync` compares the current hashes with the
+recorded ones. A missing or altered table counts as a changed mirror.
 
 ```
 original changed?   mirror changed?   action
 no                  no                nothing
-yes                 either            rebuild the mirror copy from the original
-no                  yes               Restore the mirror copy into the original,
-                                      then rebuild the mirror from the result
+yes                 no                rebuild copy and table from the original
+no                  yes               Merge the copy into the original, rebuild
+yes                 yes               keep the original, save the copy under
+                                      rejected/, warn, rebuild
 ```
 
 Rebuilding means: minify, restore, compare with the original, and either
-write the mirror copy or mark the file `passthrough`.
+write copy and table or mark the file `passthrough`. If Merge fails, the
+original is not touched and the copy is saved under `rejected/`.
 
-If a changed mirror copy cannot be restored (it does not parse), the original
-is not touched, the copy is saved under `.laconic/rejected/`, and the mirror
-is rebuilt from the original.
-
-The original is the source of truth. When both sides changed, the original
-wins and the mirror edit is dropped without a saved copy; this is a known
-gap.
+`init` rebuilds every copy even when nothing changed, which is what to run
+after the minifier itself changes; state does not record a minifier version.
 
 All writes go through a temporary file and a rename.
 
 ### Verify
 
 `Verify` reports every file whose original no longer matches its recorded
-hash, and every mirrored file whose copy is missing or does not restore to
-the original.
+hash, and every mirrored file whose copy and table do not restore to the
+original.
 
 ## Tests
 
-- `plugins/golang`: golden output, the spacing edge cases, comment placement,
-  and a round trip over the Go standard library that fails below 99%.
-- `internal/mirror`: sync in both directions, damaged and rejected copies,
+- `plugins/golang`: exact minified output for spacing, directives, cgo and
+  unformatted input; merge cases (change, insert, delete with and without
+  comments, added comments, unformatted originals); and a run over every Go
+  file under `GOROOT/src` checking exact restore, an unchanged syntax tree,
+  and an identity merge.
+- `internal/mirror`: sync in every row of the table above, lost tables,
   deletions.
 - `e2e`: builds the binary and runs it on a copy of this repository. It
-  checks that every one of our files is mirrored, that the minified copy
-  builds, vets and passes its own unit tests in place of the originals, and
-  that the edit and sync cycle behaves as the table above says.
+  checks that every one of our files is mirrored without comments, that the
+  minified copy builds, vets and passes its own unit tests in place of the
+  originals, and that edits travel both ways.
 
-## What is not built
+## Known limits
 
-- **Agent integration.** The plan is Claude Code hooks: replace the output of
-  `Read` on a mirrored file with its minified text, and translate `Edit`
-  input from minified to formatted text so the real tool edits the real
-  file. Neither exists yet, and the hook behavior this relies on has not been
-  tested.
-- **Token measurement.** Savings are known in bytes only.
+- **Agent integration is not built.** The plan is Claude Code hooks that
+  replace the output of `Read` with the minified text and merge `Edit`
+  results back. The hook behavior this relies on has not been tested.
+- **Token savings are unmeasured.** Savings are known in bytes only.
+- **Tables are large.** A table holds everything removed, so `.laconic/` is
+  roughly as big as the source tree.
+- **Merge alignment is quadratic** in the size of the edited region and
+  gives up above about 16 million token pairs, treating the whole region as
+  rewritten; comments inside it are then lost.
 - **Concurrency.** `state.json` is one file with no lock; two `sync` runs at
   once can lose each other's updates.
-- **Other languages.**
+- **Windows line endings** are not supported.
