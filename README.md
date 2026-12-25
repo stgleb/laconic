@@ -407,10 +407,15 @@ things that must agree: `version` in `claude/.claude-plugin/plugin.json`,
 `version=` in `claude/scripts/laconic`, and a git tag.
 
 1. Set the new version in both files. `go test ./e2e` fails if they differ.
-2. Merge to `main`, then push the tag: `git tag v0.2.0 && git push origin v0.2.0`.
-3. The `release` workflow checks the tag against the two files, runs the
-   short tests, builds `laconic_<os>_<arch>` for Linux and macOS on amd64
-   and arm64, and publishes them with `checksums.txt` as a GitHub release.
+2. Merge to `main`. The `release` workflow runs there too: it checks the
+   two files against each other, runs the short tests and builds
+   `laconic_<os>_<arch>` for Linux and macOS on amd64 and arm64, and
+   publishes nothing.
+3. Publish. On GitHub: Actions, `release`, Run workflow, on `main`. Or
+   push the tag: `git tag v0.2.0 && git push origin v0.2.0`. Either way
+   the same build is published with `checksums.txt` as the GitHub release
+   `v<version>`, and the tag is made if it is not there. A version that is
+   released already is refused.
 
 People who have the plugin get the new version with
 `claude plugin update laconic@laconic`.

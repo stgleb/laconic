@@ -1,27 +1,40 @@
-# Builds the binaries the Claude Code plugin downloads. Push a tag vX.Y.Z
-# that matches the version in claude/.claude-plugin/plugin.json and in
-# claude/scripts/laconic.
+# Builds the binaries the Claude Code plugin downloads, and publishes them
+# as the release of the plugin's version: the one in
+# claude/.claude-plugin/plugin.json and in claude/scripts/laconic.
+#
+# To release, run this workflow by hand on main, or push the tag vX.Y.Z.
+# A push to main builds and tests the same way and publishes nothing.
 name: release
 
 on:
   push:
+    branches: [main]
     tags: ["v*"]
+  workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
-  release:
+  build:
     runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.version.outputs.tag }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
-      - name: Check that the tag is the plugin's version
+      - name: Read the plugin's version
+        id: version
         run: |
-          grep -qx "version=${GITHUB_REF_NAME#v}" claude/scripts/laconic
-          grep -q "\"version\": \"${GITHUB_REF_NAME#v}\"" claude/.claude-plugin/plugin.json
+          version=$(sed -n 's/^version=//p' claude/scripts/laconic)
+          test -n "$version"
+          grep -q "\"version\": \"$version\"" claude/.claude-plugin/plugin.json
+          echo "tag=v$version" >> "$GITHUB_OUTPUT"
+      - name: Check that a pushed tag is the plugin's version
+        if: github.ref_type == 'tag'
+        run: test "$GITHUB_REF_NAME" = "${{ steps.version.outputs.tag }}"
       - run: go test -short ./...
       - name: Build
         run: |
@@ -31,7 +44,37 @@ jobs:
               go build -trimpath -ldflags="-s -w" -o "dist/laconic_${target%/*}_${target#*/}" ./cmd/laconic
           done
           cd dist && sha256sum laconic_* > checksums.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dist
+          path: dist
+          retention-days: 7
+
+  publish:
+    needs: build
+    if: github.ref_type == 'tag' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: dist
+          path: dist
       - name: Publish
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create "$GITHUB_REF_NAME" dist/* --title "$GITHUB_REF_NAME" --generate-notes
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ needs.build.outputs.tag }}
+        run: |
+          # A release made by hand for this tag gets the files. One that
+          # has files already is out, and its files are not replaced.
+          if count=$(gh release view "$TAG" --json assets --jq '.assets | length' 2>/dev/null); then
+            if [ "$count" != 0 ]; then
+              echo "::error::$TAG is released already. Set a new version in claude/.claude-plugin/plugin.json and claude/scripts/laconic."
+              exit 1
+            fi
+            gh release upload "$TAG" dist/*
+          else
+            gh release create "$TAG" dist/* --target "$GITHUB_SHA" --title "$TAG" --generate-notes
+          fi
