@@ -272,8 +272,12 @@ LACONIC_BIN=/tmp/laconic claude --plugin-dir ./claude
   builds them and served from disk, checksum checked. On Go's own tree
   (11,516 Go files, 100 MB) the hook at the start of a session built the
   mirror in 21 seconds, and sessions read files through it; nothing was
-  edited there. Not tried: the download from a GitHub release, long
-  sessions, sessions that compact, short names, macOS.
+  edited there. With release `v0.1.0` published, one more session ran on
+  the plugin as installed, with nothing cached: the binary came from the
+  GitHub release, checksum checked, and a fix made through the copy landed
+  in the real file with its comments. `go install` of that version works
+  too. Not tried: long sessions, sessions that compact, short names,
+  macOS.
 - **On a very large repository each read waits.** Every hook call looks
   at all files for changes: 0.5 s for each `Read` of a Go file in Go's own
   tree, 0.02 s in fzf.
