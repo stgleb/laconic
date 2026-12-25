@@ -3,6 +3,7 @@
   "version": "0.1.0",
   "description": "Serves Go source files to the agent in compact form, to spend fewer tokens, and merges its edits back into the real files.",
   "repository": "https://github.com/stgleb/laconic",
+  "license": "MIT",
   "author": {
     "name": "stgleb"
   },

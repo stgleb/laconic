@@ -452,3 +452,7 @@ People who have the plugin get the new version with
 `claude plugin update laconic@laconic`.
 
 See [ARCHITECTURE.md](ARCHITECTURE.md) for how it is put together.
+
+## License
+
+[MIT](LICENSE).
