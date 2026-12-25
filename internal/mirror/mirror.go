@@ -39,6 +39,7 @@ type Entry struct {
 	Reason     string `json:"reason,omitempty"`
 	OrigHash   string `json:"origHash"`
 	MirrorHash string `json:"mirrorHash,omitempty"`
+	MapHash    string `json:"mapHash,omitempty"`
 	OrigBytes  int    `json:"origBytes"`
 	MinBytes   int    `json:"minBytes,omitempty"`
 }
@@ -108,6 +109,13 @@ func Open(root string, create bool) (*Repo, error) {
 
 func (r *Repo) statePath() string { return filepath.Join(r.Root, Dir, "state.json") }
 
+// MapPath is where the restore table of rel lives.
+func (r *Repo) MapPath(rel string) string {
+	// The suffix keeps tools that walk the tree for source files, such as
+	// gofmt, from reading a binary table as one.
+	return filepath.Join(r.Root, Dir, "map", filepath.FromSlash(rel)+".map")
+}
+
 // MirrorPath is where the minified copy of rel lives.
 func (r *Repo) MirrorPath(rel string) string {
 	return filepath.Join(r.Root, Dir, "mirror", filepath.FromSlash(rel))
@@ -158,9 +166,15 @@ func (r *Repo) list() ([]string, error) {
 }
 
 // Sync brings mirror and originals in line and saves the state: a changed
-// original is minified again, and an edited mirror copy is restored into its
-// unchanged original. It returns how many files it had to process again.
-func (r *Repo) Sync() (changed int, err error) {
+// original is minified again, and an edit of a mirror copy is merged into
+// its unchanged original. It returns how many files it had to process again.
+func (r *Repo) Sync() (changed int, err error) { return r.sync(false) }
+
+// Rebuild is Sync, except that every mirror copy is made again even when its
+// original is unchanged. Use it after the minifier itself changed.
+func (r *Repo) Rebuild() (changed int, err error) { return r.sync(true) }
+
+func (r *Repo) sync(all bool) (changed int, err error) {
 	rels, err := r.list()
 	if err != nil {
 		return 0, err
@@ -177,18 +191,24 @@ func (r *Repo) Sync() (changed int, err error) {
 			continue // listed by git but gone from disk
 		}
 		seen[rel] = true
-		if e := r.Files[rel]; e != nil && e.Plugin == p.Name() && e.OrigHash == hash(src) {
-			if r.mirrorCurrent(rel, e) {
-				continue
-			}
-			// Only the mirror copy changed: it was edited, so carry the
-			// edit back into the original.
-			if restored, ok := r.restore(p, rel); ok {
-				src = restored
+		e := r.Files[rel]
+		known := e != nil && e.Plugin == p.Name()
+		origSame := known && e.OrigHash == hash(src)
+		mirrorSame := !known || r.mirrorCurrent(rel, e)
+		switch {
+		case origSame && mirrorSame && !all:
+			continue
+		case origSame && !mirrorSame:
+			// Only the mirror copy changed: it was edited, so carry
+			// the edit back into the original.
+			if merged, ok := r.merge(p, rel, src); ok {
+				src = merged
 				r.Restored = append(r.Restored, rel)
 			}
+		case !mirrorSame:
+			r.reject(rel, "its original changed too; the original was kept")
 		}
-		e, err := r.build(p, rel, src)
+		e, err = r.build(p, rel, src)
 		if err != nil {
 			return changed, err
 		}
@@ -198,6 +218,7 @@ func (r *Repo) Sync() (changed int, err error) {
 	for rel := range r.Files {
 		if !seen[rel] {
 			os.Remove(r.MirrorPath(rel))
+			os.Remove(r.MapPath(rel))
 			delete(r.Files, rel)
 			changed++
 		}
@@ -211,26 +232,34 @@ func (r *Repo) Sync() (changed int, err error) {
 	return changed, writeJSON(r.statePath(), r.Files)
 }
 
-// restore writes the edited mirror copy of rel back to the original in
-// normal formatting. A copy that cannot be restored is set aside under
-// .laconic/rejected and the mirror is rebuilt from the original.
-func (r *Repo) restore(p plugin.Plugin, rel string) ([]byte, bool) {
-	min, err := os.ReadFile(r.MirrorPath(rel))
+// merge carries the edit made to the mirror copy of rel into its original,
+// whose current content is src. An edit that cannot be merged is set aside.
+func (r *Repo) merge(p plugin.Plugin, rel string, src []byte) ([]byte, bool) {
+	edited, err := os.ReadFile(r.MirrorPath(rel))
 	if err != nil {
 		return nil, false
 	}
-	back, err := p.Restore(min)
+	merged, err := p.Merge(src, edited)
 	if err == nil {
-		err = writeAtomic(filepath.Join(r.Root, filepath.FromSlash(rel)), back)
+		err = writeAtomic(filepath.Join(r.Root, filepath.FromSlash(rel)), merged)
 	}
 	if err != nil {
-		rejected := filepath.Join(r.Root, Dir, "rejected", filepath.FromSlash(rel))
-		os.MkdirAll(filepath.Dir(rejected), 0o755)
-		os.WriteFile(rejected, min, 0o644)
-		r.Warnings = append(r.Warnings, fmt.Sprintf("%s: edited mirror copy not applied (%v); kept in %s", rel, err, filepath.Join(Dir, "rejected", rel)))
+		r.reject(rel, err.Error())
 		return nil, false
 	}
-	return back, true
+	return merged, true
+}
+
+// reject saves the mirror copy of rel under .laconic/rejected and warns.
+func (r *Repo) reject(rel, why string) {
+	edited, err := os.ReadFile(r.MirrorPath(rel))
+	if err != nil {
+		return
+	}
+	kept := filepath.Join(Dir, "rejected", filepath.FromSlash(rel))
+	os.MkdirAll(filepath.Dir(filepath.Join(r.Root, kept)), 0o755)
+	os.WriteFile(filepath.Join(r.Root, kept), edited, 0o644)
+	r.Warnings = append(r.Warnings, fmt.Sprintf("%s: edited mirror copy not applied (%s); saved as %s", rel, why, kept))
 }
 
 func (r *Repo) mirrorCurrent(rel string, e *Entry) bool {
@@ -238,32 +267,39 @@ func (r *Repo) mirrorCurrent(rel string, e *Entry) bool {
 		return true
 	}
 	min, err := os.ReadFile(r.MirrorPath(rel))
-	return err == nil && hash(min) == e.MirrorHash
+	if err != nil || hash(min) != e.MirrorHash {
+		return false
+	}
+	table, err := os.ReadFile(r.MapPath(rel))
+	return err == nil && hash(table) == e.MapHash
 }
 
-// build minifies src and writes its mirror copy if it round-trips.
+// build minifies src and writes its mirror copy and restore table, after
+// checking that the two give src back exactly.
 func (r *Repo) build(p plugin.Plugin, rel string, src []byte) (*Entry, error) {
 	e := &Entry{Plugin: p.Name(), Status: Passthrough, OrigHash: hash(src), OrigBytes: len(src)}
-	min, err := p.Minify(src)
+	min, table, err := p.Minify(src)
 	if err != nil {
 		e.Reason = "minify: " + err.Error()
-	} else if back, err := p.Restore(min); err != nil {
+	} else if back, err := p.Restore(min, table); err != nil {
 		e.Reason = "restore: " + err.Error()
 	} else if !bytes.Equal(back, src) {
-		e.Reason = "does not round-trip (not in standard formatting?)"
+		e.Reason = "restore does not give the original back"
 	}
-	path := r.MirrorPath(rel)
 	if e.Reason != "" {
-		os.Remove(path)
+		os.Remove(r.MirrorPath(rel))
+		os.Remove(r.MapPath(rel))
 		return e, nil
 	}
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-		return nil, err
+	for path, data := range map[string][]byte{r.MirrorPath(rel): min, r.MapPath(rel): table} {
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			return nil, err
+		}
+		if err := writeAtomic(path, data); err != nil {
+			return nil, err
+		}
 	}
-	if err := writeAtomic(path, min); err != nil {
-		return nil, err
-	}
-	e.Status, e.MirrorHash, e.MinBytes = Mirrored, hash(min), len(min)
+	e.Status, e.MirrorHash, e.MapHash, e.MinBytes = Mirrored, hash(min), hash(table), len(min)
 	return e, nil
 }
 
@@ -287,9 +323,10 @@ func (r *Repo) Verify() []string {
 		}
 		p, _ := plugin.Get(e.Plugin)
 		min, err := os.ReadFile(r.MirrorPath(rel))
-		if err != nil || p == nil {
-			bad = append(bad, rel+": mirror copy missing")
-		} else if back, err := p.Restore(min); err != nil || !bytes.Equal(back, src) {
+		table, err2 := os.ReadFile(r.MapPath(rel))
+		if err != nil || err2 != nil || p == nil {
+			bad = append(bad, rel+": mirror copy or restore table missing")
+		} else if back, err := p.Restore(min, table); err != nil || !bytes.Equal(back, src) {
 			bad = append(bad, rel+": mirror copy does not restore to the original")
 		}
 	}

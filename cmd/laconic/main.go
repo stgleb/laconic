@@ -1,5 +1,7 @@
 // Command laconic keeps whitespace-minified copies of a repository's source
 // files under .laconic/mirror.
+// Command laconic keeps whitespace-minified copies of a repository's source
+// files under .laconic/mirror.
 package main
 
 import (
@@ -13,8 +15,8 @@ import (
 
 const usage = `usage: laconic [-C dir] <command>
 
-  init     enable plugins in laconic.json and build the mirror
-  sync     re-minify changed files; write edited mirror copies back
+  init     enable plugins in laconic.json and build the whole mirror
+  sync     re-minify changed files; merge edits of mirror copies back
   status   show what is mirrored and how much smaller it is
   verify   check that every mirror copy restores to its original
 `
@@ -40,13 +42,17 @@ func run(dir, cmd string) error {
 		if err != nil {
 			return err
 		}
-		n, err := r.Sync()
+		sync := r.Sync
+		if cmd == "init" {
+			sync = r.Rebuild
+		}
+		n, err := sync()
 		if err != nil {
 			return err
 		}
 		fmt.Printf("%d file(s) updated\n", n)
 		for _, rel := range r.Restored {
-			fmt.Println("restored from mirror:", rel)
+			fmt.Println("merged from mirror:", rel)
 		}
 		for _, w := range r.Warnings {
 			fmt.Println("warning:", w)
