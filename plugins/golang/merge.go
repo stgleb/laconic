@@ -1,0 +1,308 @@
+package golang
+
+import (
+	"bytes"
+	"errors"
+	"go/format"
+	"go/token"
+	"strings"
+)
+
+// Merge carries an edit of a minified copy into orig.
+//
+// The tokens of both are lined up. Between two tokens that are still
+// neighbours, the original bytes go back in: spacing, line breaks, comments.
+// Around the edit, a comment stays with the token it belongs to: the rest of
+// the line after a token is that token's, the lines above a token are the
+// next token's. New tokens are written as typed; gofmt then lays them out if
+// orig was gofmt-formatted, otherwise their statements are put on lines of
+// their own at the indentation in force.
+func (Plugin) Merge(orig, edited []byte) ([]byte, error) {
+	oAll, err := scan(orig)
+	if err != nil {
+		return nil, err
+	}
+	eAll, err := scan(edited)
+	if err != nil {
+		return nil, err
+	}
+	o, e := content(keep(orig, oAll)), content(eAll)
+	oGap, eGap := gaps(orig, o), gaps(edited, e)
+	match := align(o, e) // match[j] is the index in o of e[j], or -1
+	settle(o, e, match, oGap, eGap)
+
+	kept := make([]bool, len(o)) // which tokens of o are still there
+	for _, i := range match {
+		if i >= 0 {
+			kept[i] = true
+		}
+	}
+
+	formatted := false
+	if f, err := format.Source(orig); err == nil && bytes.Equal(f, orig) {
+		formatted = true
+	}
+
+	var out []byte
+	depth, header, headerDepth := 0, false, 0
+	for j := 0; j <= len(e); j++ {
+		// The tokens on either side of this gap, as indexes into o: -1 is
+		// the start of the file, len(o) the end, none means a new token.
+		const none = -2
+		a, b := -1, len(o)
+		if j > 0 {
+			if a = match[j-1]; a < 0 {
+				a = none
+			}
+		}
+		if j < len(e) {
+			if b = match[j]; b < 0 {
+				b = none
+			}
+		}
+		typed := eGap[j]
+		switch {
+		case a != none && b == a+1:
+			out = append(out, oGap[b]...)
+		default:
+			breaks := strings.ContainsAny(typed, ";\n")
+			var tail, lead string
+			if a == -1 {
+				tail = oGap[0] // a file's opening comment stays on top
+			} else if a != none && (breaks || j == len(e) || e[j].text == "}") {
+				// What followed the token on its line. The tokens
+				// between it and the line's end are all gone.
+				stop := b
+				if b == none {
+					stop = len(o)
+				}
+				for k := a + 1; k <= stop && tail == ""; k++ {
+					if k > a+1 && kept[k-1] {
+						break
+					}
+					tail, _ = splitGap(oGap[k])
+				}
+			}
+			if b != none && b > 0 && (breaks || j == 0 || e[j-1].text == "{") {
+				_, lead = splitGap(oGap[b])
+			}
+			if !hasComment(tail) {
+				tail = ""
+			}
+			if !hasComment(lead) {
+				lead = ""
+			}
+			switch {
+			case tail == "" && lead == "":
+				// Keep a blank line that was here before the edit.
+				blank := breaks && (a >= 0 && strings.Contains(oGap[a+1], "\n\n") ||
+					b > 0 && b < len(o) && strings.Contains(oGap[b], "\n\n"))
+				switch {
+				case j < len(e) && e[j].kind == token.COMMENT && strings.Contains(typed, ";") && !strings.Contains(typed, "\n"):
+					// A comment typed after a semicolon opens the next
+					// statement; it does not trail the one before.
+					typed = "\n" + indentOf(out)
+				case blank:
+					typed = "\n\n" + indentOf(out)
+				case !formatted && !header && strings.Contains(typed, ";"):
+					typed = "\n" + indentOf(out)
+				}
+				out = append(out, typed...)
+			case lead == "":
+				indent := ""
+				if !formatted {
+					indent = indentOf(out)
+				}
+				out = append(append(out, tail...), indent...)
+			default:
+				if tail == "" {
+					tail = "\n"
+				}
+				out = append(append(out, tail...), lead...)
+			}
+		}
+		if j == len(e) {
+			break
+		}
+		switch t := e[j].text; t {
+		case "for", "if", "switch", "select":
+			header, headerDepth = true, depth
+		case "(", "[":
+			depth++
+		case ")", "]":
+			depth--
+		case "{":
+			if header && depth == headerDepth {
+				header = false
+			}
+		}
+		out = append(out, e[j].text...)
+	}
+
+	if formatted {
+		return format.Source(out)
+	}
+	if _, err := scan(out); err != nil {
+		return nil, err
+	}
+	if parses(orig) && !parses(out) {
+		return nil, errors.New("edited source does not parse")
+	}
+	return out, nil
+}
+
+// gaps returns the text before each token and, last, after the final one.
+func gaps(src []byte, toks []tok) []string {
+	g := make([]string, len(toks)+1)
+	end := 0
+	for i, t := range toks {
+		g[i] = string(src[end:t.off])
+		end = t.end()
+	}
+	g[len(toks)] = string(src[end:])
+	return g
+}
+
+// splitGap cuts a gap after its first line break: the part before belongs
+// to the token on its left, the part after to the token on its right.
+func splitGap(g string) (tail, lead string) {
+	i := strings.IndexByte(g, '\n')
+	if i < 0 {
+		return "", ""
+	}
+	return g[:i+1], g[i+1:]
+}
+
+func hasComment(g string) bool { return strings.Contains(g, "//") || strings.Contains(g, "/*") }
+
+// indentOf returns the indentation of the last line of out that has text.
+func indentOf(out []byte) string {
+	out = bytes.TrimRight(out, " \t\n")
+	line := out[bytes.LastIndexByte(out, '\n')+1:]
+	return string(line[:len(line)-len(bytes.TrimLeft(line, " \t"))])
+}
+
+// align matches tokens of e to tokens of o in order (a longest common
+// subsequence) and returns, for each token of e, its index in o or -1.
+func align(o, e []tok) []int {
+	same := func(x, y tok) bool { return x.kind == y.kind && x.text == y.text }
+	match := make([]int, len(e))
+	for j := range match {
+		match[j] = -1
+	}
+	lo := 0
+	for lo < len(o) && lo < len(e) && same(o[lo], e[lo]) {
+		match[lo] = lo
+		lo++
+	}
+	oHi, eHi := len(o), len(e)
+	for oHi > lo && eHi > lo && same(o[oHi-1], e[eHi-1]) {
+		oHi--
+		eHi--
+		match[eHi] = oHi
+	}
+	n, m := oHi-lo, eHi-lo
+	if n == 0 || m == 0 || n*m > 1<<24 {
+		return match // nothing left, or too much: treat the middle as rewritten
+	}
+	// table[i*(m+1)+j] is the longest match of o[lo+i:oHi] and e[lo+j:eHi].
+	table := make([]int32, (n+1)*(m+1))
+	for i := n - 1; i >= 0; i-- {
+		for j := m - 1; j >= 0; j-- {
+			switch {
+			case same(o[lo+i], e[lo+j]):
+				table[i*(m+1)+j] = table[(i+1)*(m+1)+j+1] + 1
+			case table[(i+1)*(m+1)+j] >= table[i*(m+1)+j+1]:
+				table[i*(m+1)+j] = table[(i+1)*(m+1)+j]
+			default:
+				table[i*(m+1)+j] = table[i*(m+1)+j+1]
+			}
+		}
+	}
+	for i, j := 0, 0; i < n && j < m; {
+		switch {
+		case same(o[lo+i], e[lo+j]):
+			match[lo+j] = lo + i
+			i++
+			j++
+		case table[(i+1)*(m+1)+j] >= table[i*(m+1)+j+1]:
+			i++
+		default:
+			j++
+		}
+	}
+	return match
+}
+
+// settle moves each run of removed or added tokens to where it most likely
+// begins. An alignment is often not unique: removing "func B() {...}" in
+// front of "func C" can as well be read as removing "B() {...} func". Of
+// the equivalent readings, the one whose ends fall on statement or line
+// boundaries is kept.
+func settle(o, e []tok, match []int, oGap, eGap []string) {
+	same := func(x, y tok) bool { return x.kind == y.kind && x.text == y.text }
+	back := make([]int, len(o)) // back[i] is the index in e of o[i], or -1
+	for i := range back {
+		back[i] = -1
+	}
+	for j, i := range match {
+		if i >= 0 {
+			back[i] = j
+		}
+	}
+	boundary := func(gap string) int {
+		n := strings.Count(gap, "\n")
+		if n == 0 && strings.Contains(gap, ";") {
+			n = 1
+		}
+		return min(n, 2)
+	}
+	// slide works on a run seq[s:t) of tokens without a partner; to[i] is
+	// the partner of seq[i] and from[] the other direction.
+	slide := func(seq []tok, to, from []int, gap []string) {
+		for s := 0; s < len(seq); s++ {
+			if to[s] >= 0 {
+				continue
+			}
+			t := s
+			for t < len(seq) && to[t] < 0 {
+				t++
+			}
+			left := func() bool {
+				if s == 0 || to[s-1] < 0 || !same(seq[s-1], seq[t-1]) {
+					return false
+				}
+				to[t-1], to[s-1] = to[s-1], -1
+				from[to[t-1]] = t - 1
+				s, t = s-1, t-1
+				return true
+			}
+			right := func() bool {
+				if t == len(seq) || to[t] < 0 || !same(seq[s], seq[t]) {
+					return false
+				}
+				to[s], to[t] = to[t], -1
+				from[to[s]] = s
+				s, t = s+1, t+1
+				return true
+			}
+			for left() {
+			}
+			best, bestAt := -1, s
+			for {
+				if score := boundary(gap[s]) + boundary(gap[t]); score >= best {
+					best, bestAt = score, s
+				}
+				if !right() {
+					break
+				}
+			}
+			for s > bestAt {
+				left()
+			}
+			s = t
+		}
+	}
+	slide(o, back, match, oGap)
+	slide(e, match, back, eGap)
+}

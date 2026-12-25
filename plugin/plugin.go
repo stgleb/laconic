@@ -10,18 +10,23 @@ import (
 
 // Plugin minifies source files of one language and restores them.
 //
-// Restore(Minify(src)) must equal src for a file to be mirrored; files where
-// it does not are served unchanged.
+// Restore(Minify(src)) must return src byte for byte; the mirror checks it
+// for every file and serves a file unchanged when it does not hold.
 type Plugin interface {
 	// Name is the identifier used in laconic.json, such as "go".
 	Name() string
 	// Match reports whether the plugin handles the slash-separated,
 	// repository-relative path.
 	Match(rel string) bool
-	// Minify returns a compact form of src with the same meaning.
-	Minify(src []byte) ([]byte, error)
-	// Restore returns the normally formatted form of minified source.
-	Restore(min []byte) ([]byte, error)
+	// Minify returns a compact form of src with the same meaning, and the
+	// table that turns it back into src.
+	Minify(src []byte) (min, table []byte, err error)
+	// Restore rebuilds the original from an unedited minified copy.
+	Restore(min, table []byte) ([]byte, error)
+	// Merge carries the edits made to a minified copy into the original it
+	// was made from. Everything the edit did not touch comes back as it
+	// was in orig, including what Minify left out.
+	Merge(orig, edited []byte) ([]byte, error)
 }
 
 var (

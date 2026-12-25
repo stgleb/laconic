@@ -1,18 +1,19 @@
 // Package golang is the laconic plugin for Go source files.
 //
-// Minify removes indentation and every space between tokens that the scanner
-// does not need. Newlines, comments and string literals are kept byte for
-// byte, so line numbers are unchanged. Restore is gofmt.
+// Minify writes the file's tokens with as little between them as the scanner
+// allows: no indentation, no comments, and a semicolon where a line break
+// ended a statement. Compiler directives are kept. Everything left out goes
+// into a restore table, so the original comes back byte for byte.
 package golang
 
 import (
 	"bytes"
 	"errors"
 	"fmt"
-	"go/format"
+	"go/parser"
 	"go/scanner"
 	"go/token"
-	"slices"
+	"regexp"
 	"strings"
 
 	"github.com/stgleb/laconic/plugin"
@@ -27,16 +28,24 @@ func (Plugin) Name() string { return "go" }
 
 func (Plugin) Match(rel string) bool { return strings.HasSuffix(rel, ".go") }
 
-func (Plugin) Restore(min []byte) ([]byte, error) { return format.Source(min) }
+func (Plugin) Restore(min, table []byte) ([]byte, error) { return plugin.ApplyTable(min, table) }
 
 type tok struct {
 	kind token.Token
 	text string
 	off  int
+	semi bool // the scanner inserted a semicolon since the previous token
+	own  bool // a directive that must keep a line to itself
 }
 
-// scan tokenizes src, leaving out the semicolons the scanner inserts itself.
+func (t tok) end() int { return t.off + len(t.text) }
+
+// scan tokenizes src, comments included, leaving out the semicolons the
+// scanner inserts itself.
 func scan(src []byte) ([]tok, error) {
+	if bytes.IndexByte(src, '\r') >= 0 {
+		return nil, errors.New("carriage returns are not supported")
+	}
 	fset := token.NewFileSet()
 	file := fset.AddFile("", fset.Base(), len(src))
 	var firstErr error
@@ -47,121 +56,173 @@ func scan(src []byte) ([]tok, error) {
 		}
 	}, scanner.ScanComments)
 	var toks []tok
+	semi := false
 	for {
 		pos, kind, lit := s.Scan()
 		if kind == token.EOF {
 			break
 		}
 		if kind == token.SEMICOLON && lit != ";" {
+			semi = true
 			continue
 		}
 		text := lit
 		if text == "" {
 			text = kind.String()
 		}
-		toks = append(toks, tok{kind, text, file.Offset(pos)})
+		t := tok{kind: kind, text: text, off: file.Offset(pos), semi: semi}
+		if t.end() > len(src) || string(src[t.off:t.end()]) != text {
+			return nil, errors.New("token text does not match the source")
+		}
+		toks = append(toks, t)
+		semi = false
 	}
 	return toks, firstErr
 }
 
-func (Plugin) Minify(src []byte) ([]byte, error) {
-	if bytes.IndexByte(src, '\r') >= 0 {
-		return nil, errors.New("carriage returns are not supported")
-	}
-	toks, err := scan(src)
-	if err != nil {
-		return nil, err
-	}
-	// Pass 1: for each token, the newlines before it and its source column.
-	type place struct {
-		newlines, col int
-		first         bool // first token on its line
-		tabs          int
-	}
-	places := make([]place, len(toks))
-	end := 0 // offset in src just past the previous token
-	gap := func(to int) (newlines int, err error) {
-		for _, c := range src[end:to] {
-			switch c {
-			case '\n':
-				newlines++
-			case ' ', '\t':
-			default:
-				return 0, fmt.Errorf("unexpected byte %q between tokens", c)
+// exampleOutput matches the comment that go test reads an example's expected
+// output from.
+var exampleOutput = regexp.MustCompile(`(?i)^/[/*]\s*(unordered )?output:`)
+
+var lineDirectives = []string{"//go:", "//line ", "//export ", "//extern ", "// +build", "//+build"}
+
+// keep returns the tokens of src that a minified copy holds: everything but
+// comments, plus the comments that are directives.
+//
+// A directive is a //go:, //line, //export, //extern or +build comment that
+// starts its line, a /*line comment, a comment directly above import "C", or
+// the "Output:" comment of an example test.
+func keep(src []byte, all []tok) []tok {
+	own := make([]bool, len(all))
+	inline := make([]bool, len(all))
+	for i, t := range all {
+		switch {
+		case t.kind == token.IMPORT && i+1 < len(all) && all[i+1].text == `"C"`,
+			t.text == `"C"` && i > 0 && all[i-1].kind != token.IMPORT:
+			// The cgo preamble: comments right above, with no blank line.
+			for k := i - 1; k >= 0 && all[k].kind == token.COMMENT && string(src[all[k].end():all[k+1].off]) == "\n"; k-- {
+				own[k] = true
+			}
+		case t.kind != token.COMMENT:
+		case exampleOutput.MatchString(t.text):
+			// The expected output of an example test, to the end of
+			// its comment group.
+			for k := i; k < len(all) && all[k].kind == token.COMMENT; k++ {
+				own[k] = true
+			}
+		case strings.HasPrefix(t.text, "/*line "):
+			inline[i] = true
+		case strings.HasPrefix(t.text, "//"):
+			lineStart := bytes.LastIndexByte(src[:t.off], '\n') + 1
+			if strings.TrimLeft(string(src[lineStart:t.off]), " \t") != "" {
+				break
+			}
+			for _, d := range lineDirectives {
+				if strings.HasPrefix(t.text, d) && (d != "//line " || t.off == lineStart) {
+					own[i] = true
+				}
 			}
 		}
-		return newlines, nil
 	}
-	for i, t := range toks {
-		if t.off < end || t.off+len(t.text) > len(src) || string(src[t.off:t.off+len(t.text)]) != t.text {
-			return nil, errors.New("token text does not match the source")
-		}
-		n, err := gap(t.off)
-		if err != nil {
-			return nil, err
-		}
-		places[i] = place{newlines: n, col: t.off - 1 - bytes.LastIndexByte(src[:t.off], '\n'), first: n > 0 || i == 0}
-		end = t.off + len(t.text)
-	}
-	trailing, err := gap(len(src))
-	if err != nil {
-		return nil, err
-	}
-
-	// gofmt places a comment by comparing its column with the next token's,
-	// and rewrites an unindented comment that sits right above code as a doc
-	// comment. So a run of comment lines and the code line after it keep
-	// just enough tabs to order their columns as in the source, with column
-	// zero staying at zero.
-	for i := 0; i < len(toks); {
-		if !places[i].first || toks[i].kind != token.COMMENT {
-			i++
+	kept := make([]tok, 0, len(all))
+	semi := false
+	for i, t := range all {
+		semi = semi || t.semi
+		if t.kind == token.COMMENT && !own[i] && !inline[i] {
 			continue
 		}
-		j := i
-		for j < len(toks) && places[j].first && toks[j].kind == token.COMMENT {
-			j++
-		}
-		if j < len(toks) && places[j].first {
-			j++ // the code line after the comments
-		}
-		cols := []int{0}
-		for k := i; k < j; k++ {
-			cols = append(cols, places[k].col)
-		}
-		slices.Sort(cols)
-		cols = slices.Compact(cols)
-		for k := i; k < j; k++ {
-			places[k].tabs, _ = slices.BinarySearch(cols, places[k].col)
-		}
-		i = j
+		t.semi, t.own = semi, own[i]
+		kept = append(kept, t)
+		semi = false
 	}
+	return kept
+}
 
-	// Pass 2: write the tokens.
+// ownLine reports whether t must be alone on its line in minified text.
+func ownLine(t tok) bool {
+	return t.own || t.kind == token.COMMENT && strings.HasPrefix(t.text, "//")
+}
+
+func (Plugin) Minify(src []byte) (min, table []byte, err error) {
+	all, err := scan(src)
+	if err != nil {
+		return nil, nil, err
+	}
+	kept := keep(src, all)
 	out := make([]byte, 0, len(src))
-	for i, t := range toks {
-		pl := places[i]
-		out = append(out, strings.Repeat("\n", pl.newlines)...)
-		if pl.first {
-			out = append(out, strings.Repeat("\t", pl.tabs)...)
-		} else if needSpace(toks[i-1].text, t.text) {
-			out = append(out, ' ')
+	var splices []plugin.Splice
+	end := 0 // offset in src just past the previous kept token
+	put := func(sep string, gap []byte) {
+		if sep != string(gap) {
+			splices = append(splices, plugin.Splice{Off: len(out), Del: len(sep), Ins: gap})
 		}
+		out = append(out, sep...)
+	}
+	for i, t := range kept {
+		gap := src[end:t.off]
+		sep := ""
+		switch {
+		case i == 0:
+		case ownLine(t) || ownLine(kept[i-1]):
+			sep = "\n"
+			if prev := kept[i-1].text; !ownLine(t) && (strings.HasPrefix(prev, "//go:build") || strings.Contains(prev, "+build")) {
+				sep = "\n\n" // a build constraint needs a blank line after it
+			}
+		case t.semi:
+			if t.text != ")" && t.text != "}" {
+				sep = ";"
+			}
+		case needSpace(kept[i-1].text, t.text):
+			sep = " "
+		}
+		put(sep, gap)
 		out = append(out, t.text...)
+		end = t.end()
 	}
-	out = append(out, strings.Repeat("\n", trailing)...)
+	if len(kept) > 0 {
+		put("\n", src[end:])
+	} else {
+		put("", src[end:])
+	}
 
-	// Self-check: the minified text must scan to the same tokens.
+	// Self-check: the minified text must scan to the same tokens, apart
+	// from semicolons, and parse if the original does.
 	again, err := scan(out)
-	if err != nil || len(again) != len(toks) {
-		return nil, errors.New("minified source scans differently")
+	if err != nil || !sameTokens(content(kept), content(again)) {
+		return nil, nil, errors.New("minified source scans differently")
 	}
-	for i := range toks {
-		if toks[i].kind != again[i].kind || toks[i].text != again[i].text {
-			return nil, errors.New("minified source scans differently")
+	if parses(src) && !parses(out) {
+		return nil, nil, errors.New("minified source does not parse")
+	}
+	return out, plugin.EncodeTable(splices), nil
+}
+
+// content drops the semicolons from toks.
+func content(toks []tok) []tok {
+	out := make([]tok, 0, len(toks))
+	for _, t := range toks {
+		if t.kind != token.SEMICOLON {
+			out = append(out, t)
 		}
 	}
-	return out, nil
+	return out
+}
+
+func sameTokens(a, b []tok) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i].kind != b[i].kind || a[i].text != b[i].text {
+			return false
+		}
+	}
+	return true
+}
+
+func parses(src []byte) bool {
+	_, err := parser.ParseFile(token.NewFileSet(), "", src, parser.SkipObjectResolution)
+	return err == nil
 }
 
 func isWord(c byte) bool {
