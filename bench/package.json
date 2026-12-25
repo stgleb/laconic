@@ -1,0 +1,8 @@
+{
+  "name": "laconic-bench",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "gpt-tokenizer": "4.1.2"
+  }
+}

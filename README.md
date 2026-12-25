@@ -60,6 +60,10 @@ Measured so far:
 - **Bytes**: 39.0% fewer across the Go standard library (7,339 files, every
   one restored exactly) and 29.6% on those nine files. With short names on,
   43.7% and 35.2%.
+- **Three outside projects** (gin, caddy, fzf; 632 files): 28% to 39% fewer
+  bytes and, as OpenAI's `o200k_base` counts them, 26% to 36% fewer tokens.
+  Every file restored exactly, and each project builds and passes `go vet`
+  from its mirror. See [bench/README.md](bench/README.md).
 
 Two things to know before relying on it:
 
@@ -188,6 +192,7 @@ What it costs:
 go test ./...          # everything; the standard-library run takes ~30 s
 go test -short ./...   # quicker: only part of the standard library
 go test ./e2e          # builds the binary and runs it on this repo's own code
+python3 bench/bench.py # runs it on gin, caddy and fzf; see bench/README.md
 ```
 
 This repository uses laconic on itself: `laconic.json` is checked in, and the

@@ -9,6 +9,7 @@ internal/mirror    walks the repo, owns .laconic/, decides which side is stale
 plugin             the Plugin interface, the registry, the restore-table format
 plugins/golang     the Go plugin: minify, restore, merge, short names
 e2e                end-to-end tests against this repo's own source
+bench              benchmark against three outside projects
 ```
 
 Only the standard library is used.
@@ -276,8 +277,12 @@ original.
 - **Agent integration is not built.** The plan is Claude Code hooks that
   replace the output of `Read` with the minified text and merge `Edit`
   results back. The hook behavior this relies on has not been tested.
-- **Token savings are measured on one repository and one tokenizer** (this
-  one, Claude Opus 5.6): 22.5% fewer tokens, 24.2% with short names.
+- **Token savings as Claude counts them are measured on one repository**
+  (this one, Claude Opus 5.6): 22.5% fewer tokens, 24.2% with short names.
+  The three projects in `bench/` are counted with an OpenAI tokenizer.
+- **Mirror copies are a few very long lines.** In the `bench/` projects 82%
+  to 92% of mirror bytes sit on lines longer than 2,000 bytes. Tools that
+  read by line range or cut long lines have not been tried on them.
 - **Short names give up a check.** A name is short only in the file that
   declares it, so such copies do not compile, and the test that builds and
   runs the mirror in place of the originals covers copies without them.
