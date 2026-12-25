@@ -115,6 +115,35 @@ func ApplyTable(min, table []byte) ([]byte, error) {
 	return append(out, min[pos:]...), nil
 }
 
+// TableSplices returns the splices of a table, in order. Of no table at
+// all it returns none.
+func TableSplices(table []byte) ([]Splice, error) {
+	if len(table) == 0 {
+		return nil, nil
+	}
+	r := reader{table}
+	count, ok := r.int()
+	if !ok || count > len(table) {
+		return nil, errTable
+	}
+	splices := make([]Splice, 0, count)
+	pos := 0
+	for ; count > 0; count-- {
+		skip, ok1 := r.int()
+		del, ok2 := r.int()
+		ins, ok3 := r.take()
+		if !ok1 || !ok2 || !ok3 {
+			return nil, errTable
+		}
+		splices = append(splices, Splice{Off: pos + skip, Del: del, Ins: ins})
+		pos += skip + del
+	}
+	if _, err := r.names(); err != nil {
+		return nil, err
+	}
+	return splices, nil
+}
+
 // TableNames returns the names a table records, oldest first. A nil table
 // has none.
 func TableNames(table []byte) ([]Name, error) {

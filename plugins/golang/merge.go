@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"go/format"
 	"go/token"
+	"sort"
 	"strings"
 
 	"github.com/stgleb/laconic/plugin"
@@ -24,6 +25,13 @@ import (
 // Where the copy shows names in a short form, table says which, and the
 // short forms in edited are turned back first. A name typed in full is taken
 // as it is.
+//
+// The table also says which comments of orig the copy showed before it was
+// edited: those the table does not put back. A minified copy shows
+// directives only. A copy kept as an agent wrote it shows the agent's
+// comments too, and those are lined up like code: one that is gone from
+// edited, or reads differently there, was taken out or reworded. Without
+// a table the copy is taken for a minified one.
 func (Plugin) Merge(orig, edited, table []byte) ([]byte, error) {
 	pairs, err := plugin.TableNames(table)
 	if err != nil {
@@ -42,7 +50,11 @@ func (Plugin) Merge(orig, edited, table []byte) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	o, e := content(keep(orig, oAll)), content(eAll)
+	show, err := shown(orig, table)
+	if err != nil {
+		return nil, err
+	}
+	o, e := content(keepAlso(orig, oAll, show)), content(eAll)
 	oGap, eGap := gaps(orig, o), gaps(edited, e)
 	long := map[string]string{}
 	for _, p := range pairs {
@@ -60,6 +72,20 @@ func (Plugin) Merge(orig, edited, table []byte) ([]byte, error) {
 	for _, i := range match {
 		if i >= 0 {
 			kept[i] = true
+		}
+	}
+
+	// A comment the copy showed and no longer has was above other lines
+	// of comment, perhaps, that the copy never showed. Those were not
+	// the agent's to take out: they pass to the token that follows.
+	for i := 0; i+1 < len(o); i++ {
+		if o[i].kind != token.COMMENT || kept[i] {
+			continue
+		}
+		tail, lead := splitGap(oGap[i])
+		next, below := splitGap(oGap[i+1])
+		if hasComment(lead) && next != "" {
+			oGap[i], oGap[i+1] = tail, next+lead+below
 		}
 	}
 
@@ -134,6 +160,12 @@ func (Plugin) Merge(orig, edited, table []byte) ([]byte, error) {
 			if !hasComment(lead) {
 				lead = ""
 			}
+			if tail != "" && j > 0 && e[j-1].kind == token.COMMENT && strings.HasPrefix(e[j-1].text, "//") {
+				// A line comment was typed where this one ended the
+				// line. Written after it, the old one would become
+				// part of it: it gets the next line to itself.
+				tail = "\n" + indentOf(out) + strings.TrimLeft(tail, " \t")
+			}
 			switch {
 			case tail == "" && lead == "":
 				// Keep a blank line that was here before the edit.
@@ -162,6 +194,11 @@ func (Plugin) Merge(orig, edited, table []byte) ([]byte, error) {
 			default:
 				if tail == "" {
 					tail = "\n"
+				}
+				if j > 0 && e[j-1].kind == token.COMMENT && match[j-1] < 0 && strings.Count(typed, "\n") == 1 {
+					// A comment typed right above a token joins the
+					// comment that is above it already.
+					lead = strings.TrimLeft(lead, "\n")
 				}
 				out = append(append(out, tail...), lead...)
 			}
@@ -200,6 +237,30 @@ func (Plugin) Merge(orig, edited, table []byte) ([]byte, error) {
 		return nil, errors.New("edited source does not parse")
 	}
 	return out, nil
+}
+
+// shown returns a test for the comments of orig that the copy shows: the
+// ones that lie outside everything the table puts back.
+func shown(orig, table []byte) (func(tok) bool, error) {
+	if len(table) == 0 {
+		return nil, nil
+	}
+	splices, err := plugin.TableSplices(table)
+	if err != nil {
+		return nil, err
+	}
+	// put[i] is where the bytes of splice i start in orig, and end.
+	put := make([][2]int, len(splices))
+	shift := 0
+	for i, s := range splices {
+		put[i] = [2]int{s.Off + shift, s.Off + shift + len(s.Ins)}
+		shift += len(s.Ins) - s.Del
+	}
+	return func(t tok) bool {
+		// The first splice that ends after the comment starts.
+		i := sort.Search(len(put), func(i int) bool { return put[i][1] > t.off })
+		return i == len(put) || put[i][0] >= t.end()
+	}, nil
 }
 
 // declares reports whether a token of this kind opens a declaration that

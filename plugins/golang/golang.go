@@ -100,7 +100,10 @@ var lineDirectives = []string{"//go:", "//line ", "//export ", "//extern ", "// 
 // starts its line, a /*line comment, a comment directly above import "C" or
 // above "C" in a group of imports, or the "Output:" comment of an example
 // test.
-func keep(src []byte, all []tok) []tok {
+func keep(src []byte, all []tok) []tok { return keepAlso(src, all, nil) }
+
+// keepAlso is keep, and keeps the comments also says to as well.
+func keepAlso(src []byte, all []tok, also func(tok) bool) []tok {
 	own := make([]bool, len(all))
 	inline := make([]bool, len(all))
 	for i, t := range all {
@@ -136,7 +139,7 @@ func keep(src []byte, all []tok) []tok {
 	semi := false
 	for i, t := range all {
 		semi = semi || t.semi
-		if t.kind == token.COMMENT && !own[i] && !inline[i] {
+		if t.kind == token.COMMENT && !own[i] && !inline[i] && (also == nil || !also(t)) {
 			continue
 		}
 		t.semi, t.own = semi, own[i]
@@ -191,6 +194,12 @@ func ownLine(t tok) bool {
 	return t.own || t.kind == token.COMMENT && strings.HasPrefix(t.text, "//")
 }
 
+// wrap is the length past which a line of minified text is broken off at
+// the next statement end or comma. A break there costs what the semicolon
+// did, and it keeps a long function from being one line: a part of it can
+// be read, and a search shows the line of a match.
+const wrap = 160
+
 func (Plugin) Minify(src, prev []byte, opt plugin.Options) (min, table []byte, err error) {
 	all, err := scan(src)
 	if err != nil {
@@ -212,6 +221,7 @@ func (Plugin) Minify(src, prev []byte, opt plugin.Options) (min, table []byte, e
 	}
 	wrote := make([]tok, len(kept)) // the tokens as the copy spells them
 	end := 0                        // offset in src just past the previous kept token
+	line := 0                       // offset in out where its last line starts
 	var open []token.Token          // the brackets t is inside of, outermost first
 	put := func(sep string, gap []byte) {
 		if sep != string(gap) {
@@ -240,12 +250,15 @@ func (Plugin) Minify(src, prev []byte, opt plugin.Options) (min, table []byte, e
 			}
 		case t.semi && t.kind != token.RPAREN && t.kind != token.RBRACE:
 			sep = ";"
-			if len(open) == 0 || len(open) == 1 && open[0] == token.LPAREN {
+			if len(open) == 0 || len(open) == 1 && open[0] == token.LPAREN || len(out)-line >= wrap {
 				// Between declarations at the top level, or in a
-				// group there: a line break costs the same and
-				// keeps lines to one declaration each.
+				// group there, and where the line is long: a line
+				// break costs the same, and a declaration starts
+				// its line.
 				sep = "\n"
 			}
+		case kept[i-1].kind == token.COMMA && len(out)-line >= wrap:
+			sep = "\n" // a long list of values has no statement end to break at
 		case needSpace(wrote[i-1].text, w.text):
 			sep = " "
 		}
@@ -257,6 +270,9 @@ func (Plugin) Minify(src, prev []byte, opt plugin.Options) (min, table []byte, e
 			return nil, nil, errors.New("a name of the file is also the short form of another")
 		}
 		out = append(out, w.text...)
+		if at := strings.LastIndexByte(sep+w.text, '\n'); at >= 0 {
+			line = len(out) - len(sep+w.text) + at + 1
+		}
 		wrote[i] = w
 		end = t.end()
 		switch t.kind {
@@ -291,6 +307,131 @@ func (Plugin) Minify(src, prev []byte, opt plugin.Options) (min, table []byte, e
 		pairs = short.list
 	}
 	return out, plugin.EncodeTable(splices, pairs), nil
+}
+
+// Retable returns the table that turns min, a copy as an agent left it,
+// into src: the original its edit was merged into. The two must hold the
+// same code, token for token; layout and comments are free. prev is the
+// table the copy had, and the short names it lists stay as they are.
+func (Plugin) Retable(min, src, prev []byte) ([]byte, error) {
+	m, err := scan(min)
+	if err != nil {
+		return nil, err
+	}
+	o, err := scan(src)
+	if err != nil {
+		return nil, err
+	}
+	mNotes, oNotes := notes(m), notes(o)
+	m, o = code(m), code(o)
+	if len(m) != len(o) {
+		return nil, errors.New("the copy does not hold the code of the original")
+	}
+	pairs, _ := plugin.TableNames(prev)
+	long := map[string]string{}
+	for _, n := range pairs {
+		long[n.Short] = n.Long
+	}
+	var splices []plugin.Splice
+	mEnd, oEnd := 0, 0
+	differ := func(mOff, oOff int) {
+		if gap := src[oEnd:oOff]; string(min[mEnd:mOff]) != string(gap) {
+			splices = append(splices, plugin.Splice{Off: mEnd, Del: mOff - mEnd, Ins: gap})
+		}
+		mEnd, oEnd = mOff, oOff
+	}
+	// between records what differs from the last token to the next. A
+	// comment that both have there is left out of it: Merge reads from
+	// the table which comments of the original the copy shows.
+	between := func(mOff, oOff int) {
+		if string(min[mEnd:mOff]) == string(src[oEnd:oOff]) {
+			mEnd, oEnd = mOff, oOff
+			return
+		}
+		var a, b []tok // the comments each has here
+		for len(mNotes) > 0 && mNotes[0].off < mOff {
+			a, mNotes = append(a, mNotes[0]), mNotes[1:]
+		}
+		for len(oNotes) > 0 && oNotes[0].off < oOff {
+			b, oNotes = append(b, oNotes[0]), oNotes[1:]
+		}
+		for _, pair := range common(a, b) {
+			differ(a[pair[0]].off, b[pair[1]].off)
+			mEnd, oEnd = a[pair[0]].end(), b[pair[1]].end()
+		}
+		differ(mOff, oOff)
+	}
+	for i, t := range m {
+		between(t.off, o[i].off)
+		switch {
+		case t.kind == o[i].kind && t.text == o[i].text:
+		case t.kind == token.IDENT && o[i].kind == token.IDENT && long[t.text] == o[i].text:
+			splices = append(splices, plugin.Splice{Off: t.off, Del: len(t.text), Ins: []byte(o[i].text)})
+		default:
+			return nil, errors.New("the copy does not hold the code of the original")
+		}
+		mEnd, oEnd = t.end(), o[i].end()
+	}
+	between(len(min), len(src))
+	return plugin.EncodeTable(splices, pairs), nil
+}
+
+// notes returns the comments among toks.
+func notes(toks []tok) []tok {
+	var out []tok
+	for _, t := range toks {
+		if t.kind == token.COMMENT {
+			out = append(out, t)
+		}
+	}
+	return out
+}
+
+// common pairs the comments of a with those of b that have the same text,
+// in order, as many as can be: a longest common subsequence. Above a
+// million pairs to try it gives up and pairs none.
+func common(a, b []tok) [][2]int {
+	if len(a) == 0 || len(b) == 0 || len(a)*len(b) > 1<<20 {
+		return nil
+	}
+	// best[i][j] is how many of a[i:] and b[j:] can be paired.
+	best := make([][]int, len(a)+1)
+	for i := range best {
+		best[i] = make([]int, len(b)+1)
+	}
+	for i := len(a) - 1; i >= 0; i-- {
+		for j := len(b) - 1; j >= 0; j-- {
+			if a[i].text == b[j].text {
+				best[i][j] = best[i+1][j+1] + 1
+			} else {
+				best[i][j] = max(best[i+1][j], best[i][j+1])
+			}
+		}
+	}
+	var pairs [][2]int
+	for i, j := 0, 0; i < len(a) && j < len(b); {
+		switch {
+		case a[i].text == b[j].text:
+			pairs = append(pairs, [2]int{i, j})
+			i, j = i+1, j+1
+		case best[i+1][j] >= best[i][j+1]:
+			i++
+		default:
+			j++
+		}
+	}
+	return pairs
+}
+
+// code drops the comments and the semicolons from toks.
+func code(toks []tok) []tok {
+	out := make([]tok, 0, len(toks))
+	for _, t := range toks {
+		if t.kind != token.SEMICOLON && t.kind != token.COMMENT {
+			out = append(out, t)
+		}
+	}
+	return out
 }
 
 // content drops the semicolons from toks.

@@ -45,6 +45,8 @@ type Entry struct {
 	MapHash    string `json:"mapHash,omitempty"`
 	OrigBytes  int    `json:"origBytes"`
 	MinBytes   int    `json:"minBytes,omitempty"`
+	// Loose marks a copy kept as an edit left it, not in minified form.
+	Loose bool `json:"loose,omitempty"`
 }
 
 // Repo is a repository with a laconic mirror.
@@ -53,6 +55,19 @@ type Repo struct {
 	Plugins []plugin.Plugin
 	Options plugin.Options
 	Files   map[string]*Entry // keyed by slash-separated relative path
+
+	// KeepEdits leaves a copy as it stands when it still holds the code
+	// of its original: after its edit was merged, or after the original
+	// was only laid out anew. An agent goes on editing the text it wrote.
+	// Without it such copies are made again, in minified form.
+	KeepEdits bool
+
+	// Written names a file the agent has just written whole, at its own
+	// path. With KeepEdits, if the file is new, its copy is the file as
+	// written: that is the text the agent knows it by.
+	Written string
+
+	adopted map[string]bool // originals Adopt made from a copy
 
 	// Set by Sync.
 	Restored []string          // originals rewritten from an edited mirror copy
@@ -131,7 +146,7 @@ func open(root string, create, anyway bool) (*Repo, error) {
 func (r *Repo) statePath() string { return filepath.Join(r.Root, Dir, "state.json") }
 
 // format bumps when the minifier writes copies differently.
-const format = 3
+const format = 4
 
 // stamp names what the copies in the mirror were made with: the minifier's
 // format and the settings. Copies made under another stamp are made again.
@@ -169,6 +184,10 @@ func (r *Repo) Adopt(rel string) (bool, error) {
 	if err := os.MkdirAll(filepath.Dir(orig), 0o755); err != nil {
 		return false, err
 	}
+	if r.adopted == nil {
+		r.adopted = map[string]bool{}
+	}
+	r.adopted[rel] = true
 	return true, writeAtomic(orig, data)
 }
 
@@ -243,8 +262,11 @@ func (r *Repo) pluginFor(rel string) plugin.Plugin {
 	return nil
 }
 
-// list returns the repository's files: tracked and untracked-but-not-ignored
-// in git, everything outside git. The mirror folder is never included.
+// List returns the repository's files, source or not: tracked and
+// untracked-but-not-ignored in git, everything outside git. The mirror
+// folder is never included.
+func (r *Repo) List() ([]string, error) { return r.list() }
+
 func (r *Repo) list() ([]string, error) {
 	var rels []string
 	out, err := exec.Command("git", "-C", r.Root, "ls-files", "-co", "--exclude-standard", "-z").Output()
@@ -316,30 +338,45 @@ func (r *Repo) sync(all bool) (changed int, err error) {
 		if known {
 			edited, table, current = r.copyState(rel, e)
 		}
+		keep := r.KeepEdits && !all && known && e.Status == Mirrored
+		if r.KeepEdits && !all && !known {
+			// A file the agent wrote a moment ago, here or at the
+			// copy's path: the copy is, or becomes, what it wrote.
+			keep = r.adopted[rel] || rel == r.Written && r.put(r.MirrorPath(rel), src) == nil
+		}
 		switch {
-		case origSame && current && !all:
+		case origSame && current && !all && (keep || !e.Loose):
 			continue
 		case edited == nil:
 		case !origSame:
 			r.reject(rel, edited, "its original changed too; the original was kept")
+			keep = false
 		case table == nil:
 			// The table says what the copy left out and which names it
 			// shortened; an edit cannot be read back without it.
 			r.reject(rel, edited, "its restore table is missing or changed")
+			keep = false
 		default:
 			// Only the mirror copy changed: it was edited, so carry
 			// the edit back into the original.
-			if merged, ok := r.merge(p, rel, src, edited, table); ok {
+			merged, ok := r.merge(p, rel, src, edited, table)
+			if ok {
 				src = merged
 				r.Restored = append(r.Restored, rel)
 			}
+			keep = keep && ok
 		}
 		if all {
 			table = nil
 		}
-		e, err = r.build(p, rel, src, table)
-		if err != nil {
-			return changed, err
+		e = nil
+		if keep {
+			e = r.keep(p, rel, src, table)
+		}
+		if e == nil {
+			if e, err = r.build(p, rel, src, table); err != nil {
+				return changed, err
+			}
 		}
 		r.Files[rel] = e
 		changed++
@@ -352,11 +389,17 @@ func (r *Repo) sync(all bool) (changed int, err error) {
 			changed++
 		}
 	}
-	if err := os.MkdirAll(filepath.Join(r.Root, Dir), 0o755); err != nil {
+	if err := os.MkdirAll(filepath.Join(r.Root, Dir, "mirror"), 0o755); err != nil {
 		return changed, err
 	}
-	if err := os.WriteFile(filepath.Join(r.Root, Dir, ".gitignore"), []byte("*\n"), 0o644); err != nil {
-		return changed, err
+	// Git ignores the folder whole. So would a search tool that honours
+	// .gitignore, even when told to search the copies: the allow-list
+	// opens them to a search that names the mirror, and a search of the
+	// repository never gets as far as reading it.
+	for name, text := range map[string]string{".gitignore": "*\n", "mirror/.ignore": "!*\n"} {
+		if err := os.WriteFile(filepath.Join(r.Root, Dir, filepath.FromSlash(name)), []byte(text), 0o644); err != nil {
+			return changed, err
+		}
 	}
 	if err := os.WriteFile(r.stampPath(), []byte(r.stamp()), 0o644); err != nil {
 		return changed, err
@@ -408,6 +451,40 @@ func (r *Repo) copyState(rel string, e *Entry) (edited, table []byte, current bo
 		table = t
 	}
 	return edited, table, current && table != nil
+}
+
+// put writes a file, making its folder first.
+func (r *Repo) put(path string, data []byte) error {
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		return err
+	}
+	return writeAtomic(path, data)
+}
+
+// keep leaves the mirror copy of rel as it is and writes the table that
+// turns it into src. It returns nil if the copy does not hold the code of
+// src, or the plugin cannot tell.
+func (r *Repo) keep(p plugin.Plugin, rel string, src, prev []byte) *Entry {
+	k, ok := p.(plugin.Retabler)
+	if !ok {
+		return nil
+	}
+	min, err := os.ReadFile(r.MirrorPath(rel))
+	if err != nil {
+		return nil
+	}
+	table, err := k.Retable(min, src, prev)
+	if err != nil {
+		return nil
+	}
+	if back, err := p.Restore(min, table); err != nil || !bytes.Equal(back, src) {
+		return nil
+	}
+	if r.put(r.MapPath(rel), table) != nil {
+		return nil
+	}
+	return &Entry{Plugin: p.Name(), Status: Mirrored, OrigHash: hash(src), MirrorHash: hash(min), MapHash: hash(table),
+		OrigBytes: len(src), MinBytes: len(min), Loose: true}
 }
 
 // build minifies src and writes its mirror copy and restore table, after

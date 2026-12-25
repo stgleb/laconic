@@ -29,9 +29,10 @@ What the mirror copy leaves out:
 - indentation, and every space and line break the Go scanner does not need;
 - comments.
 
-Each top-level declaration still starts a line of its own. A line break
-there costs the same as the `;` it stands for, and it keeps lines to the
-size of one function.
+Each top-level declaration still starts a line of its own, and a long one
+goes on over lines of about 160 bytes, broken where a statement ends or
+after a comma. A line break there costs the same as the `;` it stands for,
+and it keeps a copy readable in parts and searchable by line.
 
 What it keeps: all code, string literals untouched, and compiler directives
 (`//go:build`, `//go:embed`, `//go:generate`, `//line`, `//export`, the cgo
@@ -142,27 +143,36 @@ declaration to a line.
 
 ### What happens in a session
 
+The agent only ever gets the compact form of a Go file, and only ever
+changes that. laconic alone reads and writes the real files.
+
 - **At the start of the session** the mirror is built, or brought up to
   date, and the agent is told how files are served. No `laconic.json` is
   written; if the repository has one, its settings are used.
-- **`Read` of a whole Go file** returns its compact copy.
-- **`Read` with `offset` or `limit`** returns those lines of the real file.
-  Line numbers in `Grep`, compiler and test output are the real file's, and
-  an agent that reads by them gets what it asked for.
-- **A file whose compact copy is larger than 40 KiB** is served as it is.
-  Claude Code would hand such a copy out in pages, by line numbers that
-  mean nothing in the real file.
-- **To change a file** the agent edits the compact copy,
-  `.laconic/mirror/<same path>`. After each `Edit` or `Write` the change is
-  merged into the real file. A change that cannot be merged is undone and
-  the agent is told why. An agent that saw real lines may edit the real
-  file instead; its copy is then made again.
-- **`Write` over an existing Go file** is refused with a pointer to the
-  copy, because writing the file whole would drop its comments. New files
-  are written at their normal path.
-- **`Glob`** leaves `.laconic/` out of its results. `Grep` and shell
-  commands see the real files: a file read with `cat` or `sed` costs what
-  it always did.
+- **`Read` of a Go file** returns its compact copy: whole, by `offset` and
+  `limit`, and whatever its size. Line numbers are the copy's.
+- **`Grep`** searches the compact copies and shows the files under their
+  own paths, with the copy's line numbers, so a line it finds can be read
+  with `Read` at that number. Files of other kinds are not in the mirror:
+  if some of them match too, a note names them.
+- **To change a file** the agent edits or writes the compact copy,
+  `.laconic/mirror/<same path>`; each `Read` says where that is. The
+  change is merged into the real file at once, which keeps its comments
+  and layout. A change that cannot be merged is undone and the agent is
+  told why. An `Edit` or `Write` that names the real file is sent to the
+  copy, or refused with the copy's path.
+- **The copy stays as the agent left it** for the rest of the session, so
+  it can go on editing the text it wrote, comments included: rewording or
+  removing a comment of its own changes the real file the same way. The
+  next session starts from compact copies again.
+- **New files** are written at their normal path, and their copy is the
+  file as written until the session ends.
+- **Shell commands that would print or overwrite a Go file** are refused,
+  with a pointer to `Read`, `Grep` or `Edit`: `cat`, `head`, `sed`, `awk`,
+  `grep`, `git diff`, `git show`, `git blame`, `>` and `tee`. Building,
+  testing, `gofmt -l`, `gofmt -w`, `git status`, `git diff --stat` and
+  the rest run as they are.
+- **`Glob`** and shell output leave `.laconic/` out.
 
 All it writes in a repository is `.laconic/`, which ignores itself in git
 and can be deleted at any time. Outside a git repository, and in one
@@ -254,11 +264,17 @@ LACONIC_BIN=/tmp/laconic claude --plugin-dir ./claude
 - **Permission rules that name source paths do not cover the copies.** A
   rule such as `Edit(src/**)`, or a `Read` deny rule on a Go file, says
   nothing about `.laconic/mirror/`.
-- **It saves on whole-file reads only.** In the sessions below, agents
-  looked at large files with `Grep` and ranges of lines, and sometimes
-  with `cat` or `sed`; all of that reads the real file at full cost. Reading
-  five small files whole took 41% fewer bytes with the plugin; a task done
-  by ranges cost the same with and without it.
+- **The agent does not see comments.** It cannot learn from a doc comment
+  what a function is for, and cannot bring one up to date when it changes
+  the code below. Comments it writes itself are kept, next to the ones
+  already there.
+- **Line numbers in compiler and test output are the real file's.** The
+  agent has the copy, so it finds the place by name with `Grep`.
+- **The shell fence has gaps.** A plain `cat file.go` is refused. A script
+  that opens the file, a name in a variable, `xargs`, or a copy read under
+  another name is not: no hook can change what a program reads.
+- **`git diff` is refused for the agent,** since it prints the real text.
+  It reviews its work with `git diff --stat` and by reading the copy.
 - **How far it has been tried:** Claude Code 2.1.358 with Haiku 4.5,
   Haiku 5.5 and Fable 5.2, on a three-function project and on
   [fzf](https://github.com/junegunn/fzf) (92 Go files, 1 MB), with the

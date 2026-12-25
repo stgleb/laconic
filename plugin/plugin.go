@@ -45,6 +45,16 @@ type Formatter interface {
 	Format(src []byte) ([]byte, error)
 }
 
+// Retabler is a Plugin that can keep a copy as it was edited. After an edit
+// is merged, the copy would be made again from the new original, and the
+// agent that wrote the edit would hold text the file no longer has.
+type Retabler interface {
+	// Retable returns the table that turns min, which need not be in
+	// minified form, into src. It fails unless the two hold the same
+	// code. prev is the table min had before.
+	Retable(min, src, prev []byte) (table []byte, err error)
+}
+
 var (
 	mu       sync.RWMutex
 	registry = map[string]Plugin{}

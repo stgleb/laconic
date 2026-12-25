@@ -62,6 +62,19 @@ type Formatter interface {
 mirror calls it for a new file an agent wrote in the compact style, before
 that file becomes an original. The Go plugin runs gofmt.
 
+And a `Retabler`:
+
+```go
+type Retabler interface {
+	Retable(min, src, prev []byte) (table []byte, err error)
+}
+```
+
+`Retable` returns the table that turns `min` into `src` when `min` is not
+what `Minify` would write: a copy as an agent edited it, laid out by hand
+and with comments. It fails unless the two hold the same code. With it the
+mirror can leave an edited copy alone; see [Sync](#sync).
+
 Plugins are compiled into the binary and add themselves to the registry from
 an `init` function, the way `database/sql` drivers do. `cmd/laconic` pulls one
 in with a blank import. Which plugins run in a repository is decided by
@@ -100,9 +113,11 @@ inside a string.
 3. Write the kept tokens with a separator chosen per pair:
    - a line break around a directive;
    - where the scanner had inserted a semicolon, unless `)` or `}`
-     follows: a line break between top-level declarations and between the
+     follows: a line break between top-level declarations, between the
      entries of a top-level `import`, `const`, `var` or `type` group, and
-     `;` anywhere else;
+     where the line has reached 160 bytes (`wrap`); `;` anywhere else;
+   - a line break after a comma, where the line has reached 160 bytes: a
+     long list of values has no statement end to break at;
    - one space where the two tokens would otherwise scan as something else
      (`a - -b`, `x < -y`, `return nil`), and between `import` and `"C"`;
    - nothing otherwise.
@@ -118,6 +133,13 @@ included.
 To know where the top level is, Minify keeps the stack of brackets that
 are open at each token. A semicolon is written as a line break when the
 stack is empty, or holds only the `(` of a top-level group.
+
+So a declaration starts a line, and a long one goes on over lines of about
+160 bytes. A break in place of a semicolon costs nothing and one after a
+comma costs a byte. Without them a function is one line, however long: a
+part of it cannot be read, a search shows the whole of it for one match or,
+as Claude Code's `Grep` does above 500 columns, nothing at all, and a line
+past what `Read` gives out in one call cannot be read in any way.
 
 A change to what Minify writes must raise `format` in `internal/mirror`.
 That number is part of the stamp `Sync` compares, and is what makes
@@ -222,9 +244,27 @@ is left as it is. The steps below then see real names only.
    break at the indentation in force, except inside a `for`, `if` or `switch`
    header. A new `func`, `type`, `var` or `const` at the top level gets a
    blank line above it, or above the comment written over it.
-7. The result must format (first case) or scan and parse (second case), or
+7. Comments the copy showed are the agent's to change. The table says
+   which those are: the comments of the original that lie outside
+   everything the table puts back. For a minified copy that is the
+   directives. A copy that was [kept as an agent wrote it](#sync) shows the
+   agent's comments as well, and `Retable` leaves them out of its table by
+   pairing the comments copy and original have between the same two
+   tokens. In step 1 a shown comment is a content token like any other.
+   One that is still in the copy lines up with itself and is not added a
+   second time; one that is gone or reads differently was taken out or
+   reworded, and the original follows. Without a table the copy is taken
+   for a minified one.
+8. Comments the copy did not show are never the agent's to remove by
+   touching a comment. Hidden lines above a shown comment that was taken
+   out pass to the token that follows. A hidden comment that ended a line
+   where the agent typed a line comment of its own gets the next line to
+   itself, since written after it, it would become part of it. A comment
+   typed right above a token joins the hidden comment already above that
+   token, with no blank line between.
+9. The result must format (first case) or scan and parse (second case), or
    Merge fails and the edit is rejected.
-8. With names in the table, the declarations of the result are compared
+10. With names in the table, the declarations of the result are compared
    with those of the original (`taken`). A name that has a short form may
    not be declared as something it was not: a second time at package level,
    as a method or field if it was none, as a parameter or variable if it
@@ -247,6 +287,7 @@ laconic.json               enabled plugins and settings (committed)
   format                   what the copies were made with: see Sync
   lock                     held by the one process working on the mirror
   mirror/<same path>       the minified copy
+  mirror/.ignore           "!*": lets a search that names the mirror in
   map/<same path>.map      its restore table
   rejected/<same path>     mirror edits that were not applied
 ```
@@ -254,9 +295,16 @@ laconic.json               enabled plugins and settings (committed)
 The folder name starts with a dot on purpose: the Go tool skips such
 directories, so `go build ./...` and `go test ./...` never see the copies.
 
+A search tool that honours `.gitignore`, as ripgrep does, skips the folder
+too, also when it is told to search `mirror/`: the `*` one level up still
+applies. `mirror/.ignore` allows the copies again. It only counts for a
+search that starts in the mirror; one that starts at the repository's root
+is turned away at `.laconic/` and never reads it.
+
 Each `state.json` entry records the plugin, the status (`mirrored`, or
 `passthrough` with a reason), the SHA-256 of the original, of the mirror copy
-and of the table as of the last sync, and both sizes.
+and of the table as of the last sync, both sizes, and `loose` for a copy
+that was kept as an edit left it.
 
 Files are listed with `git ls-files -co --exclude-standard`, so ignored files
 are skipped; outside git the tree is walked directly.
@@ -278,6 +326,24 @@ yes                 yes            keep the original, save the copy under
 An edited copy whose table is missing or altered is not merged: the table
 says which names the copy shortened. It is saved under `rejected/` like any
 other edit that cannot be applied.
+
+With `KeepEdits` set, as the hooks set it during a session, "rebuild" in
+the second and third row is tried last. If the copy still holds the code of
+the original, token for token, it is left as it is, byte for byte, and only
+its table is written again, by the plugin's `Retable`; the entry is marked
+`loose`. That is the case after a merge, and after an original was merely
+laid out anew by a formatter. The reason is the agent: it goes on editing
+the text it wrote, and Claude Code looks for that text in the file before
+any hook is asked. A copy put back in minified form under its hands made
+the next `Edit` fail with "string not found", once in every session
+measured. Without `KeepEdits`, at the start of a session and in `laconic
+sync`, loose copies are minified again. A rejected edit always rebuilds.
+
+The same holds for a file the agent has just written whole, which it knows
+as it wrote it. If the file is new to the mirror and was written at its
+own path (`Written`, set by the hook after a `Write`), or was made from a
+copy by `Adopt`, its copy is the text as written, marked `loose`, until
+the next session.
 
 Rebuilding means: minify, restore, compare with the original, and either
 write copy and table or mark the file `passthrough`. The table being
@@ -379,13 +445,24 @@ download or build, and the tool hooks 60.
 ### Events
 
 ```
-SessionStart              sync; tell the agent how files are served
-PreToolUse   Read         sync; point a read of the whole file at its copy
-PreToolUse   Write        refuse it for a file that is served as a copy
-PostToolUse  Edit, Write  of a copy: merge it into the original, or say why not
-                          of an original: rebuild its copy
+SessionStart              sync, loose copies made compact again; tell the
+                          agent how files are served
+PreToolUse   Read         sync; point it at the copy, whole or in part
+PreToolUse   Write        sync; point it at the copy
+PreToolUse   Edit         sync; point it at the copy if the copy holds the
+                          text to replace, refuse it otherwise
+PreToolUse   Grep         sync; point a search that reaches source files
+                          at the mirror
+PreToolUse   Bash         refuse a command that prints or writes an original
+PostToolUse  Edit, Write  merge the copy into the original, or say why not;
+                          a new file's copy is the file as written
+PostToolUse  Grep         show mirror paths as the files' own
 PostToolUse  Glob         take .laconic/ out of the result
+PostToolUse  Bash         take lines that name .laconic/ out of the output
 ```
+
+The rule behind the table: the agent never gets the text of an original
+and never writes one. laconic does both, in `Sync`.
 
 What each one answers, in Claude Code's hook JSON. No output means "carry
 on unchanged", which is the answer for every file laconic does not mirror.
@@ -393,41 +470,71 @@ on unchanged", which is the answer for every file laconic does not mirror.
 ```
 SessionStart         hookSpecificOutput.additionalContext
                        how files are served, where the copies are
-PreToolUse Read      hookSpecificOutput.updatedInput
-                       the call's input with file_path set to the copy
+PreToolUse Read,     hookSpecificOutput.updatedInput
+           Write,      the call's input with file_path set to the copy
+           Edit      Read only: hookSpecificOutput.additionalContext
+                       one line: the copy's path, for changes
+                     Edit only, text not in the copy:
+                       permissionDecision "deny", with the copy's path
+PreToolUse Grep      hookSpecificOutput.updatedInput
+                       the call's input with path set to the mirror
                      hookSpecificOutput.additionalContext
-                       the copy's path, and that it counts as read
-PreToolUse Write     hookSpecificOutput.permissionDecision "deny"
+                       the other files that hold a match, if any
+PreToolUse Bash      hookSpecificOutput.permissionDecision "deny"
                      hookSpecificOutput.permissionDecisionReason
-                       edit the copy at this path instead
-PostToolUse Edit,    hookSpecificOutput.additionalContext
-            Write      "Applied to <file>." or "Created <file>."
-                     or decision "block" with reason
+                       which file, and to use Read, Grep or Edit
+PostToolUse Edit,    nothing, for a change that went through
+            Write    or decision "block" with reason
                        the change was not applied, and why
+                     or additionalContext "created <file>."
+PostToolUse Grep     hookSpecificOutput.updatedToolOutput
+                       the result with .laconic/mirror/ cut from paths
 PostToolUse Glob     hookSpecificOutput.updatedToolOutput
                        the result without .laconic/ entries, counts lowered
+PostToolUse Bash     hookSpecificOutput.updatedToolOutput
+                       stdout without the lines that name .laconic/
 ```
 
-A `Glob` whose pattern or path names `.laconic` is left alone: the mirror
-is what was asked for.
+A `Glob`, a `Grep` or a shell command that names `.laconic` itself is left
+alone: the mirror is what was asked for, and it holds compact text.
 
-Two kinds of `Read` are left alone, and so see the real file:
+**Read.** Every `Read` of a mirrored file gets the copy: whole, with
+`offset` and `limit`, and whatever its size. A copy too large for one call
+comes in pages of its own lines, which are the lines the agent asks for
+next. Earlier versions gave lines of the real file for a range, because
+line numbers from `Grep` were the real file's; now `Grep` reads the copies
+too and the numbers agree.
 
-- **A `Read` with `offset` or `limit` above zero.** The agent took those
-  numbers from `Grep`, the compiler or a test, where they count lines of
-  the real file; in the copy they point somewhere else or past the end.
-  The first run on a real project lost five calls to that. A range that
-  takes in the whole file is treated the same: an agent that asks for one
-  wants the file as it is.
-- **A file whose copy is larger than 40 KiB** (`maxWhole`). `Read` gives
-  out at most 50,000 tokens by Claude Code's own estimate, about 1.9 bytes
-  to a token for compact Go: a 91 KB copy came back whole and a 184 KB one
-  as "lines 1-223 of 504", to be paged by the copy's line numbers. The
-  limit is set well under what was seen to work. `Write` over such a file
-  is not refused, since the agent saw it whole.
+**Grep.** The search is sent to the mirror if it can reach a source file:
+its path is one, or a folder with source files that pass its `glob` and
+`type`. The mirror holds no other files. For a search that could match
+those too, such as one without a glob, the hook looks through them itself
+(files up to 1 MB, 64 MB in all, Go's regular expressions) and names the
+ones with a match in a note; the agent searches them by path if it wants
+the lines. The result's paths are rewritten to the files' own, so what the
+agent sees names one tree. Line numbers are the copy's, and
+`Read` with that `offset` gives that line.
 
-After an `Edit` of the real file, which both of these lead to, the copy is
-made again.
+**Bash.** `shell.go` takes the command line apart: quotes, `;`, `&&`,
+pipes, `$( )`, redirections, here-documents, `cd`. It refuses
+
+- `cat`, `head`, `tail`, `sed`, `awk`, `nl`, `less`, `diff` and the like on
+  a mirrored file, also by a pattern such as `*.go`;
+- `grep`, `rg`, `git grep` that would print lines of mirrored files, by
+  name or by searching a folder; with `-l`, `-c` or `-q`, on other files,
+  or reading a pipe, they pass;
+- `git diff`, `git show`, `git log -p`, `git blame` that cover mirrored
+  files; with `--stat`, `--name-only` and the like, or limited to other
+  files, they pass;
+- `gofmt` without `-l` or `-w`, which prints the file;
+- `>`, `>>` and `tee` onto a mirrored file.
+
+Building, testing, vetting, formatting in place, `git status`, `git add`,
+`rm`, `mv` and everything else pass. This is a fence, not a wall: a script
+that opens the file itself, a variable in place of the name, `xargs`, a
+copy made with `cp` and read under another name all get through. The
+commands are refused and not rewritten to read the copy, because a
+rewritten command no longer matches the user's permission rules.
 
 ### Why the agent edits the copy
 
@@ -451,6 +558,23 @@ Two designs were tried and dropped for these reasons: redirecting both
 `Read` and `Edit` to the copy, and replacing the output of `Read` while
 translating the strings of `Edit`.
 
+So an `Edit` that names the real file reaches a hook only if its
+`old_string` happens to be in the real file as well. The hook then sends
+it to the copy if the copy holds that text exactly once, or anywhere with
+`replace_all`, and refuses it with the copy's path otherwise. An `Edit`
+whose text is in the copy only is turned down by Claude Code itself, with
+"String to replace not found", and no hook hears of it: neither
+`PreToolUse` nor `PostToolUseFailure` runs. That is why every `Read` says
+where the copy is.
+
+A `Write` is checked for less, and one that names the real file is sent to
+the copy unseen. The merge then keeps the comments of the code that did
+not change.
+
+The same check is why an edited copy is [kept as written](#sync): the
+second `Edit` of a file is checked against the copy on disk, and the agent
+writes it from the text of its first.
+
 ### Other points
 
 - A hook does nothing outside a git work tree, in a repository with no file
@@ -458,11 +582,16 @@ translating the strings of `Edit`.
   not guessed, so a stray Go file in a home folder sets nothing up.
 - The project is `CLAUDE_PROJECT_DIR`, or the event's `cwd` without it. The
   CLI's `-C` flag has no say in a hook.
-- A redirected `Read` carries no permission decision, so the user's own
+- A redirected call carries no permission decision, so the user's own
   rules still decide whether it runs.
-- Every `Read` of a source file syncs first, so the copy served is never
-  older than the original. A `Read` of any other file does not sync: it
-  costs a process start, a `git rev-parse` and a read of `state.json`.
+- Every `Read`, `Edit`, `Write` and `Grep` of source files syncs first, so
+  the copy served is never older than the original. A call on any other
+  file does not sync, and neither does a shell command: they cost a
+  process start, a `git rev-parse` and, for `Bash`, a read of `state.json`
+  when the command runs a program the guard knows.
+- Output of a shell command that fails cannot be changed: Claude Code runs
+  `PostToolUseFailure` for it, which has no say over the output. Mirror
+  paths that a failing `gofmt -l .` lists stay in.
 - A file written at a copy's path that has no original becomes one, through
   `Adopt`.
 - An edit that `Sync` rejects is reported with `decision: block`, which
@@ -476,17 +605,22 @@ translating the strings of `Edit`.
 - `plugin`: the table format, with and without names, and damaged tables.
 - `plugins/golang`: exact minified output for spacing, directives, cgo and
   unformatted input; a build of the minified copy of a cgo file in each
-  layout the cgo tool reads a preamble from; merge cases (change, insert, delete with and without
-  comments, added comments, unformatted originals); short names (what is
+  layout the cgo tool reads a preamble from; long lines broken; merge cases
+  (change, insert, delete with and without comments, added comments,
+  comments of a kept copy, unformatted originals); the table for an edited
+  copy; short names (what is
   chosen, what is kept from an earlier table, edits through short forms,
   rejected edits); and a run over every Go file under `GOROOT/src`, with and
   without short names, checking exact restore, an unchanged syntax tree, an
   identity merge, and that a copy made again with its own table is the same.
 - `internal/mirror`: sync in every row of the table above, lost tables,
-  deletions, and the same with short names on; a rebuild after the format
-  or the settings changed; the lock.
+  deletions, and the same with short names on; copies kept as edited, and
+  made compact again; a rebuild after the format or the settings changed;
+  the lock.
 - `internal/hook`: each event with input as Claude Code sends it, in a
-  temporary git repository.
+  temporary git repository: reads whole, in part and of large files,
+  edits and writes by either path, searches by path, glob and type, and
+  some sixty shell commands that must be refused or let through.
 - `e2e`: builds the binary and runs it on a copy of this repository. It
   checks that every one of our files is mirrored without comments, that the
   minified copy builds, vets and passes its own unit tests in place of the
@@ -511,12 +645,24 @@ mirrors it and builds Go from the mirror copies, every command included.
   project and one real one, one version of Claude Code. It leans on hook
   behaviour that is observed, not documented: when `Edit` checks its
   input, and that a redirected `Read` counts for the copy.
-- **Only whole-file reads are served compact.** Ranges of lines, `Grep`
-  and shell commands such as `cat` and `sed` see the real file, and that
-  is how agents were seen to work on large files. No hook can change what
-  a shell command reads. One model in three runs also read the real lines
-  of a small file it had just been given compact, by asking for a range
-  or with `Grep`, and edited the real file.
+- **The shell guard sees the plain cases only.** A command that names a
+  program and a source file is refused; a script that opens the file, a
+  name held in a variable, `xargs`, or a copy read under another name is
+  not. No hook can change what a program reads.
+- **Comments are out of the agent's sight.** It cannot read a doc comment
+  to learn what a function is for, and it cannot bring one up to date when
+  it changes the code under it. A comment it writes above a declaration
+  goes in above the one already there. Its own comments it sees, for the
+  rest of the session, and can reword or remove.
+- **Compilers and tests give lines of the real file.** The agent has the
+  copy, where those numbers point elsewhere; it has to find the place by a
+  name, with `Grep`. Output of a failed command cannot be rewritten by a
+  hook, so the numbers are left as they are.
+- **Reviewing a change costs a second look.** `git diff` on source files
+  is refused, since it prints the real text; `git diff --stat` and a
+  `Read` of the copy take its place.
+- **A search of every file takes two calls** when other files than source
+  match: the first gives the source lines and names the other files.
 - **The copy's path shows.** Prompts, diffs and the agent's own messages
   name `.laconic/mirror/...`, and permission rules written for source paths
   do not apply to it.
@@ -532,24 +678,19 @@ mirrors it and builds Go from the mirror copies, every command included.
   ranges and `Grep` cost the same with and without the plugin. The three
   projects in `bench/` are counted with an OpenAI tokenizer; on Go's tree
   that tokenizer put the saving twelve points above what Claude counted.
-- **Large files hold much of a tree's tokens, and are served as they
-  are.** In Go's tree the 183 files whose copy is over 40 KiB are 3% of the
-  files and 47% of the tokens. Reading every file once takes 17% fewer
-  tokens through the plugin, and would take 30% fewer if every copy could
-  be served.
 - **Each hook call looks at the whole tree** for files that changed. That
   is 0.02 s in a project of a hundred files and 0.5 s in Go's 11,516,
-  on every `Read` of a Go file.
+  on every `Read`, `Edit`, `Write` and `Grep` of source files.
 - **A copy is not the file where Go source is read as data.** A program
   that embeds a `.go` file and reads its comments, as the vet analyzers do
   with `doc.go`, or a test that checks its own line numbers, behaves
   differently built from mirror copies. In use nothing is built from them:
   it matters to the checks that put the mirror in place of the originals.
-- **A long function is a long line.** A line of a mirror copy is a whole
-  top-level declaration; in the `bench/` projects the longest is 47 KB and
-  13% to 41% of mirror bytes sit on lines longer than 2,000 bytes. Copies
-  above 40 KiB are not served, so no line the agent gets is longer than
-  that.
+- **A line can still be long.** Lines are broken at about 160 bytes where
+  a statement ends or after a comma. A long string, or a long expression
+  with neither, stays on one line.
+- **A kept copy is less compact.** Text an agent typed stays in the copy
+  as typed, with its spacing and comments, until the next session starts.
 - **Short names give up a check.** A name is short only in the file that
   declares it, so such copies do not compile, and the test that builds and
   runs the mirror in place of the originals covers copies without them.

@@ -1,11 +1,16 @@
 // Package hook answers Claude Code's hook events, so that an agent reads
-// the mirror copy of a file in place of the original and its edits of the
-// copy reach the original.
+// and changes the mirror copy of a source file, never the original.
 //
 // A session goes like this. At its start the mirror is set up or brought up
-// to date, and the agent is told how the files are served. A Read of a
-// mirrored file is pointed at its copy. The agent edits the copy, and after
-// each Edit or Write the change is merged into the original.
+// to date, and the agent is told how the files are served. A Read or a Grep
+// of source files is pointed at their copies. The agent edits a copy, and
+// after each Edit or Write the change is merged into the original. A shell
+// command that would print or write an original is refused.
+//
+// One thing shapes this. Claude Code checks an Edit before it asks any
+// hook: the text to replace must be in the file the agent named. An Edit
+// can therefore not be moved from the original to the copy unseen, as a
+// Read can; the agent has to name the copy, and is told where it is.
 package hook
 
 import (
@@ -71,18 +76,14 @@ func Run(name string, in io.Reader, out io.Writer) error {
 	return enc.Encode(answer)
 }
 
-// maxWhole is the size in bytes up to which a mirror copy is served. Claude
-// Code's Read returns a file whole only up to a number of tokens (25,000 by
-// default); a larger copy would come in pages of its own lines, and the
-// agent would ask for the next page by numbers that are not the file's.
-const maxWhole = 40 << 10
-
 func mirrorDir(root string) string { return filepath.Join(root, mirror.Dir, "mirror") }
 
 // sync brings the mirror of the repository at root up to date, setting it
 // up on first use. adopt, if not empty, is a copy to make an original of
-// first. sync returns nil for a repository with nothing to mirror.
-func sync(root, adopt string) (r *mirror.Repo, adopted bool, err error) {
+// first. With keep, a copy that an edit left out of minified form stays as
+// it is: the agent that wrote it goes on from that text. sync returns nil
+// for a repository with nothing to mirror.
+func sync(root, adopt string, keep bool, written ...string) (r *mirror.Repo, adopted bool, err error) {
 	if _, err := os.Stat(filepath.Join(root, mirror.Dir)); err != nil {
 		r, err := mirror.OpenDefault(root)
 		if err != nil {
@@ -100,6 +101,10 @@ func sync(root, adopt string) (r *mirror.Repo, adopted bool, err error) {
 	if r, err = mirror.OpenDefault(root); err != nil {
 		return nil, false, err
 	}
+	r.KeepEdits = keep
+	for _, rel := range written {
+		r.Written = rel
+	}
 	if adopt != "" {
 		if adopted, err = r.Adopt(adopt); err != nil {
 			return nil, false, err
@@ -110,21 +115,22 @@ func sync(root, adopt string) (r *mirror.Repo, adopted bool, err error) {
 }
 
 func sessionStart(root string) (any, error) {
-	r, _, err := sync(root, "")
+	// Copies left as the last session wrote them are made compact again.
+	r, _, err := sync(root, "", false)
 	if r == nil || err != nil {
 		return nil, err
 	}
 	if !slices.ContainsFunc(r.Sorted(), func(rel string) bool { return r.Files[rel].Status == mirror.Mirrored }) {
 		return nil, nil
 	}
-	return specific("SessionStart", map[string]any{"additionalContext": "laconic: Read gives a source file of this repository in compact form: " +
-		"comments left out, one declaration to a line. " +
-		"To change a file, Edit its compact copy at " + mirrorDir(root) + "/<same relative path>, with text as Read showed it: " +
-		"the edit is applied to the real file at once, and the real file keeps its comments and layout. " +
-		"A comment you write in the copy on a line of its own is carried over too. " +
-		"Line numbers in Grep, compiler and test output are those of the real file. " +
+	return specific("SessionStart", map[string]any{"additionalContext": "laconic: source files of this repository are served in compact form: " +
+		"no comments, several statements to a line. Read and Grep show that form, and their line numbers are its own. " +
+		"To change a file, Edit or Write its compact copy, " + mirrorDir(root) + "/<same relative path>: " +
+		"the change reaches the real file at once, which keeps its comments and layout. " +
 		"Create a new file at its normal path. " +
-		"Read source files with Read, not with cat or sed: the compact form costs fewer tokens."}), nil
+		"Line numbers in compiler and test output are the real file's: find the place with Grep. " +
+		"Shell commands that would print or overwrite a source file (cat, sed, grep, git diff) are refused: " +
+		"use Read, Grep and Edit, and `git diff --stat` to see what changed."}), nil
 }
 
 // specific wraps the answer fields that belong to one kind of event.
@@ -133,10 +139,27 @@ func specific(kind string, fields map[string]any) map[string]any {
 	return map[string]any{"hookSpecificOutput": fields}
 }
 
-// positive reports whether a tool input holds a number above zero.
-func positive(v any) bool {
-	n, _ := v.(float64)
-	return n > 0
+// redirect answers a tool call with other input, and a note if there is one.
+func redirect(input map[string]any, note string) any {
+	fields := map[string]any{"updatedInput": input}
+	if note != "" {
+		fields["additionalContext"] = note
+	}
+	// The permission is left to the user's own rules.
+	return specific("PreToolUse", fields)
+}
+
+// deny refuses a tool call and tells the agent why.
+func deny(why string) any {
+	return specific("PreToolUse", map[string]any{"permissionDecision": "deny", "permissionDecisionReason": why})
+}
+
+func clone(in map[string]any) map[string]any {
+	out := make(map[string]any, len(in))
+	for k, v := range in {
+		out[k] = v
+	}
+	return out
 }
 
 // within returns path relative to dir, slash-separated, if it lies inside.
@@ -170,82 +193,91 @@ func target(root string, ev event) (source, copy string) {
 }
 
 func preToolUse(root string, ev event) (any, error) {
-	rel, _ := target(root, ev)
-	if rel == "" || ev.Tool != "Read" && ev.Tool != "Write" {
-		return nil, nil
+	switch ev.Tool {
+	case "Read", "Edit", "Write":
+		return file(root, ev)
+	case "Grep":
+		return grep(root, ev)
+	case "Bash":
+		return shell(root, ev)
 	}
-	if ev.Tool == "Read" && (positive(ev.Input["offset"]) || positive(ev.Input["limit"])) {
-		// Lines of the real file, by the real file's numbers: they come
-		// from Grep or the compiler and mean nothing in the copy. A range
-		// that takes in the whole file is served the same way: an agent
-		// that asks for one wants the file as it is.
+	return nil, nil
+}
+
+// file points a Read, an Edit or a Write that names a source file at the
+// file's compact copy.
+func file(root string, ev event) (any, error) {
+	rel, _ := target(root, ev)
+	if rel == "" {
 		return nil, nil
 	}
 	if r, err := mirror.OpenDefault(root); err != nil || !r.Handles(rel) {
 		return nil, err
 	}
-	r, _, err := sync(root, "")
+	r, _, err := sync(root, "", true)
 	if r == nil || err != nil {
 		return nil, err
 	}
-	if e := r.Files[rel]; e == nil || e.Status != mirror.Mirrored || e.MinBytes > maxWhole {
-		return nil, nil
+	if e := r.Files[rel]; e == nil || e.Status != mirror.Mirrored {
+		return nil, nil // a new file, or one that is served as it is
 	}
 	copy := r.MirrorPath(rel)
-	if ev.Tool == "Write" {
-		return specific("PreToolUse", map[string]any{
-			"permissionDecision": "deny",
-			"permissionDecisionReason": "laconic: " + rel + " is shown to you in compact form, and writing it whole would drop its comments. " +
-				"Edit or Write its compact copy " + copy + " instead; the change is applied to " + rel + " for you.",
-		}), nil
-	}
-	// The permission to read is left to the user's own rules.
-	input := map[string]any{}
-	for k, v := range ev.Input {
-		input[k] = v
-	}
+	input := clone(ev.Input)
 	input["file_path"] = copy
-	return specific("PreToolUse", map[string]any{
-		"updatedInput": input,
-		"additionalContext": "laconic: this is the compact copy of " + rel + ", stored at " + copy + ", and it counts as read. " +
-			"To change " + rel + ", Edit that copy: the edit is applied to " + rel + " at once, comments and layout kept.",
-	}), nil
+	switch ev.Tool {
+	case "Read":
+		return redirect(input, "laconic: compact copy of "+rel+". To change it, Edit "+copy), nil
+	case "Edit":
+		// Claude Code found the text in the real file. It is of use
+		// only if the copy holds it too, where the Edit will run.
+		old, _ := ev.Input["old_string"].(string)
+		min, _ := os.ReadFile(copy)
+		if n := strings.Count(string(min), old); old == "" || n == 0 || n > 1 && ev.Input["replace_all"] != true {
+			return deny("laconic: " + rel + " is changed through its compact copy. Edit " + copy + ", with text as Read shows it."), nil
+		}
+	}
+	return redirect(input, ""), nil
 }
 
 func postToolUse(root string, ev event) (any, error) {
-	if ev.Tool == "Glob" {
+	switch ev.Tool {
+	case "Glob":
 		return glob(ev), nil
+	case "Grep":
+		return found(root, ev), nil
+	case "Bash":
+		return shown(ev), nil
+	case "Edit", "Write":
+		return edited(root, ev)
 	}
-	if ev.Tool != "Edit" && ev.Tool != "Write" {
-		return nil, nil
-	}
+	return nil, nil
+}
+
+// edited carries an Edit or a Write into the original, or tells the agent
+// that it could not be. A change that went through needs no word.
+func edited(root string, ev event) (any, error) {
 	rel, copy := target(root, ev)
-	if copy == "" {
-		// An original changed: its copy is made again.
-		if rel != "" {
-			_, _, err := sync(root, "")
-			return nil, err
-		}
+	if rel == "" && copy == "" {
 		return nil, nil
 	}
-	r, adopted, err := sync(root, copy)
+	var written []string
+	if ev.Tool == "Write" && rel != "" {
+		written = append(written, rel)
+	}
+	r, adopted, err := sync(root, copy, true, written...)
 	if r == nil || err != nil {
 		return nil, err
 	}
-	note := ""
-	switch why, rejected := r.Rejected[copy]; {
-	case rejected:
-		return map[string]any{"decision": "block", "reason": "laconic: this change was NOT applied to " + copy + ": " + why +
-			". The compact copy shows " + copy + " as it is now, without your change. " +
-			"Make the change again; if the Edit does not match, Read " + copy + " first."}, nil
-	case adopted:
-		note = "Created " + copy + "."
-	case slices.Contains(r.Restored, copy):
-		note = "Applied to " + copy + "."
-	default:
-		return nil, nil
+	name := rel + copy // one of the two
+	if why, rejected := r.Rejected[name]; rejected {
+		return map[string]any{"decision": "block", "reason": "laconic: this change was NOT applied to " + name + ": " + why +
+			". The compact copy shows " + name + " as it is now, without your change. " +
+			"Read " + name + " and make the change again."}, nil
 	}
-	return specific("PostToolUse", map[string]any{"additionalContext": "laconic: " + note}), nil
+	if adopted {
+		return specific("PostToolUse", map[string]any{"additionalContext": "laconic: created " + name + "."}), nil
+	}
+	return nil, nil
 }
 
 // glob takes the mirror's files out of what a Glob found, unless the mirror

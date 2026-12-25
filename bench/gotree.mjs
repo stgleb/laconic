@@ -16,9 +16,6 @@ if (!root) {
   console.error('usage: node gotree.mjs <tree>');
   process.exit(2);
 }
-// The largest copy the plugin serves: maxWhole in internal/hook.
-const maxWhole = 40 << 10;
-
 const tokens = t => o200k.encode(t, { allowedSpecial: 'all' }).length;
 const asRead = t => t.replace(/\n$/, '').split('\n').map((l, i) => `${i + 1}\t${l}`).join('\n');
 
@@ -36,7 +33,6 @@ function* goFiles(dir) {
 // The rows of the table, in the order they are printed.
 const groups = new Map([
   'all', 'standard library', 'runtime', 'cmd', 'vendored', 'other than test files', 'test files',
-  'copy served', 'copy over the limit', 'as the plugin serves them',
 ].map(name => [name, { files: 0, bytes: 0, copyBytes: 0, tokens: 0, copyTokens: 0 }]));
 function add(name, f) {
   const g = groups.get(name);
@@ -71,13 +67,6 @@ for (const p of goFiles('src')) {
   add('all', f);
   add(part(p), f);
   add(p.endsWith('_test.go') ? 'test files' : 'other than test files', f);
-  if (f.copyBytes <= maxWhole) {
-    add('copy served', f);
-    add('as the plugin serves them', f);
-  } else {
-    add('copy over the limit', f);
-    add('as the plugin serves them', { ...f, copyBytes: f.bytes, copyTokens: f.tokens });
-  }
 }
 
 const saved = (a, b) => `${(100 * (1 - b / a)).toFixed(1)}%`;

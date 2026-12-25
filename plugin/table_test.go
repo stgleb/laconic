@@ -51,3 +51,24 @@ func TestTable(t *testing.T) {
 		t.Error("TableNames accepted a table cut inside its splices")
 	}
 }
+
+func TestTableSplices(t *testing.T) {
+	want := []Splice{{Off: 3, Del: 1, Ins: []byte("abc")}, {Off: 4, Del: 0, Ins: []byte("\n")}, {Off: 9, Del: 2}}
+	for _, names := range [][]Name{nil, {{Short: "a", Long: "alpha"}}} {
+		got, err := TableSplices(EncodeTable(want, names))
+		if err != nil || len(got) != len(want) {
+			t.Fatalf("TableSplices = %v, %v", got, err)
+		}
+		for i := range want {
+			if got[i].Off != want[i].Off || got[i].Del != want[i].Del || string(got[i].Ins) != string(want[i].Ins) {
+				t.Errorf("splice %d = %+v, want %+v", i, got[i], want[i])
+			}
+		}
+	}
+	if got, err := TableSplices(nil); got != nil || err != nil {
+		t.Errorf("of no table: %v, %v", got, err)
+	}
+	if _, err := TableSplices([]byte{2, 0}); err == nil {
+		t.Error("a damaged table was read")
+	}
+}

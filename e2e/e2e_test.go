@@ -333,13 +333,38 @@ func TestHookCommand(t *testing.T) {
 	min := read(t, copy)
 	os.WriteFile(copy, append(bytes.TrimRight(min, "\n"), "\nfunc hooked()int{return 1}\n"...), 0o644)
 	out, code = hook("post-tool-use", `{"tool_name":"Edit","tool_input":{"file_path":"`+copy+`"}}`)
-	if code != 0 || !strings.Contains(out, "Applied to "+rel) {
+	if code != 0 || out != "" {
 		t.Fatalf("post-tool-use: exit %d, %q", code, out)
 	}
 	if !bytes.Contains(read(t, root, rel), []byte("\n\nfunc hooked() int { return 1 }\n")) {
 		t.Errorf("the original lacks the new function:\n%s", read(t, root, rel))
 	}
 	mustRun(t, root, "verify")
+
+	// A search of the source files is sent to the copies, and a search
+	// tool that honours .gitignore finds them there.
+	out, code = hook("pre-tool-use", `{"cwd":"`+root+`","tool_name":"Grep","tool_input":{"pattern":"func hooked","glob":"*.go"}}`)
+	if code != 0 || !strings.Contains(out, `"path":"`+filepath.Join(root, ".laconic", "mirror")+`"`) {
+		t.Fatalf("pre-tool-use Grep: exit %d, %q", code, out)
+	}
+	if rg, err := exec.LookPath("rg"); err == nil {
+		found, _ := exec.Command(rg, "-n", "--hidden", "--glob", "*.go", "func hooked", filepath.Join(root, ".laconic", "mirror")).Output()
+		if !strings.Contains(string(found), "plugin.go:") {
+			t.Errorf("rg in the mirror found %q", found)
+		}
+		if all, _ := exec.Command(rg, "-l", "--hidden", "func hooked", root).Output(); strings.Contains(string(all), ".laconic") {
+			t.Errorf("rg in the repository found the copies: %q", all)
+		}
+	}
+
+	// The shell is not a way round to the original.
+	out, code = hook("pre-tool-use", `{"cwd":"`+root+`","tool_name":"Bash","tool_input":{"command":"sed -n 1,20p `+rel+`"}}`)
+	if code != 0 || !strings.Contains(out, `"permissionDecision":"deny"`) {
+		t.Fatalf("pre-tool-use Bash: exit %d, %q", code, out)
+	}
+	if out, code = hook("pre-tool-use", `{"cwd":"`+root+`","tool_name":"Bash","tool_input":{"command":"go build ./... && go vet ./plugin"}}`); code != 0 || out != "" {
+		t.Fatalf("pre-tool-use Bash, a build: exit %d, %q", code, out)
+	}
 
 	if _, code := hook("no-such-event", `{}`); code == 0 {
 		t.Error("an unknown event was accepted")
@@ -380,7 +405,12 @@ func TestPluginFiles(t *testing.T) {
 	if len(hooks.Hooks) != len(events) {
 		t.Errorf("hooks.json has %d events, want %d", len(hooks.Hooks), len(events))
 	}
+	// Every tool the hook code answers for must be sent to it.
+	tools := map[string]string{"PreToolUse": "Read|Edit|Write|Grep|Bash", "PostToolUse": "Edit|Write|Glob|Grep|Bash"}
 	for event, groups := range hooks.Hooks {
+		if want := tools[event]; len(groups) != 1 || groups[0].Matcher != want {
+			t.Errorf("%s is asked for %+v, want the tools %q", event, groups, want)
+		}
 		for _, g := range groups {
 			for _, h := range g.Hooks {
 				if want := `"${CLAUDE_PLUGIN_ROOT}/scripts/laconic" hook ` + events[event]; h.Type != "command" || h.Command != want {

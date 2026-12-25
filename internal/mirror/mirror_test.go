@@ -311,3 +311,188 @@ func TestLock(t *testing.T) {
 		t.Error("an empty " + Dir + " was left behind")
 	}
 }
+
+// A search tool that honours .gitignore, as ripgrep does, would skip the
+// mirror folder even when told to search it: the folder is ignored whole.
+// An allow-list inside the mirror opens it to a search that names it, and
+// to no other: a search of the repository never gets as far as that file.
+func TestMirrorFolderCanBeSearched(t *testing.T) {
+	root := t.TempDir()
+	write(t, root, "a/a.go", clean)
+	write(t, root, "notes.txt", "hi")
+	r, err := Open(root, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.Sync(); err != nil {
+		t.Fatal(err)
+	}
+	if got := read(t, filepath.Join(root, Dir, "mirror", ".ignore")); got != "!*\n" {
+		t.Errorf("allow-list = %q", got)
+	}
+	if got := read(t, filepath.Join(root, Dir, ".gitignore")); got != "*\n" {
+		t.Errorf(".gitignore = %q", got)
+	}
+	// The files of the repository, source or not, without the mirror's own.
+	files, err := r.List()
+	if err != nil || strings.Join(files, " ") != "a/a.go laconic.json notes.txt" {
+		t.Errorf("List = %v, %v", files, err)
+	}
+}
+
+// An agent edits a copy in its own hand, laid out and with comments. With
+// KeepEdits the copy stays byte for byte as the edit left it, so the agent
+// can go on editing text it knows; only the table is written again.
+func TestEditedCopyIsKeptAsWritten(t *testing.T) {
+	root := t.TempDir()
+	write(t, root, "a.go", clean)
+	r, err := Open(root, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.Sync(); err != nil {
+		t.Fatal(err)
+	}
+	sync := func(keep bool) *Repo {
+		t.Helper()
+		r, err := Open(root, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		r.KeepEdits = keep
+		if _, err := r.Sync(); err != nil {
+			t.Fatal(err)
+		}
+		if bad := r.Verify(); len(bad) != 0 {
+			t.Fatal(bad)
+		}
+		return r
+	}
+	copy := filepath.Join(root, Dir, "mirror", "a.go")
+
+	edited := "package a\n// F returns two.\nfunc F() int {\n\treturn 2\n}\n"
+	write(t, root, ".laconic/mirror/a.go", edited)
+	r = sync(true)
+	if got := read(t, filepath.Join(root, "a.go")); !strings.Contains(got, "return 2 // one") || !strings.Contains(got, "// F returns two.") {
+		t.Errorf("original = %q", got)
+	}
+	if got := read(t, copy); got != edited || !r.Files["a.go"].Loose || len(r.Restored) != 1 {
+		t.Errorf("copy = %q, entry %+v, restored %v", got, r.Files["a.go"], r.Restored)
+	}
+
+	// The kept copy is edited again.
+	edited = strings.Replace(edited, "return 2", "return 2 + 1", 1)
+	write(t, root, ".laconic/mirror/a.go", edited)
+	sync(true)
+	if got := read(t, filepath.Join(root, "a.go")); !strings.Contains(got, "return 2 + 1 // one") || read(t, copy) != edited {
+		t.Errorf("original = %q, copy = %q", got, read(t, copy))
+	}
+
+	// The original is laid out anew, by a formatter: the copy holds the
+	// same code still and is left alone.
+	write(t, root, "a.go", strings.Replace(read(t, filepath.Join(root, "a.go")), "\treturn", "\t\treturn", 1))
+	sync(true)
+	if read(t, copy) != edited {
+		t.Errorf("copy = %q", read(t, copy))
+	}
+
+	// An edit that cannot be applied is dropped, and the copy with it.
+	write(t, root, ".laconic/mirror/a.go", "package a\nfunc F( {\n")
+	r, _ = Open(root, false)
+	r.KeepEdits = true
+	r.Sync()
+	if got := read(t, copy); r.Rejected["a.go"] == "" || got != "package a\nfunc F()int{return 2+1}\n" || r.Files["a.go"].Loose {
+		t.Errorf("rejected %v, copy = %q", r.Rejected, got)
+	}
+
+	// Without KeepEdits, as at the start of a session, a kept copy is put
+	// in compact form again.
+	write(t, root, ".laconic/mirror/a.go", edited)
+	sync(true)
+	if read(t, copy) != edited {
+		t.Fatalf("copy = %q", read(t, copy))
+	}
+	r = sync(false)
+	if got := read(t, copy); got != "package a\nfunc F()int{return 2+1}\n" || r.Files["a.go"].Loose {
+		t.Errorf("copy = %q, entry %+v", got, r.Files["a.go"])
+	}
+}
+
+// A file an agent has just written is known to it as written. Its copy is
+// that text until the next session, so the agent can go on editing it.
+func TestNewFileStaysAsWritten(t *testing.T) {
+	root := t.TempDir()
+	write(t, root, "a.go", clean)
+	r, err := Open(root, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.Sync(); err != nil {
+		t.Fatal(err)
+	}
+	open := func() *Repo {
+		t.Helper()
+		r, err := Open(root, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return r
+	}
+	check := func(r *Repo) {
+		t.Helper()
+		if _, err := r.Sync(); err != nil {
+			t.Fatal(err)
+		}
+		if bad := r.Verify(); len(bad) != 0 {
+			t.Fatal(bad)
+		}
+	}
+
+	// Written at its own path.
+	text := "package a\n\n// G is new.\nfunc G() int {\n\treturn 7 // seven\n}\n"
+	write(t, root, "b/new.go", text)
+	r = open()
+	r.KeepEdits, r.Written = true, "b/new.go"
+	check(r)
+	if got := read(t, filepath.Join(root, Dir, "mirror", "b/new.go")); got != text || !r.Files["b/new.go"].Loose {
+		t.Errorf("copy = %q, entry %+v", got, r.Files["b/new.go"])
+	}
+	if got := read(t, filepath.Join(root, Dir, "mirror", "a.go")); strings.Contains(got, "//") {
+		t.Errorf("the copy of another file = %q", got)
+	}
+
+	// Written at the copy's path, in no particular layout.
+	typed := "package a\n// H is new.\nfunc H() int { return 8 }\n"
+	write(t, root, ".laconic/mirror/c/new.go", typed)
+	r = open()
+	r.KeepEdits = true
+	if made, err := r.Adopt("c/new.go"); !made || err != nil {
+		t.Fatalf("Adopt = %v, %v", made, err)
+	}
+	check(r)
+	if got := read(t, filepath.Join(root, "c/new.go")); got != "package a\n\n// H is new.\nfunc H() int { return 8 }\n" {
+		t.Errorf("original = %q", got)
+	}
+	if got := read(t, filepath.Join(root, Dir, "mirror", "c/new.go")); got != typed || !r.Files["c/new.go"].Loose {
+		t.Errorf("copy = %q, entry %+v", got, r.Files["c/new.go"])
+	}
+
+	// A file that is new without having been written by the agent is
+	// served compact, as ever.
+	write(t, root, "d.go", text)
+	r = open()
+	r.KeepEdits = true
+	check(r)
+	if got := read(t, filepath.Join(root, Dir, "mirror", "d.go")); strings.Contains(got, "//") {
+		t.Errorf("copy = %q", got)
+	}
+
+	// The next session starts from compact copies.
+	r = open()
+	check(r)
+	for _, rel := range []string{"b/new.go", "c/new.go"} {
+		if got := read(t, filepath.Join(root, Dir, "mirror", rel)); strings.Contains(got, "//") || r.Files[rel].Loose {
+			t.Errorf("%s: copy = %q", rel, got)
+		}
+	}
+}

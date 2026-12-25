@@ -2,6 +2,7 @@ package golang
 
 import (
 	"bytes"
+	"fmt"
 	"go/ast"
 	"go/parser"
 	"go/token"
@@ -348,5 +349,228 @@ func TestStdlib(t *testing.T) {
 		}
 		t.Logf("short names %v: %d files (%d do not scan), %d -> %d bytes (-%.1f%%), tables %d bytes, %d names shortened",
 			opt.ShortNames, files, skipped, in, out, 100*float64(in-out)/float64(in), tables, shortened)
+	}
+}
+
+// An agent edits a copy in its own hand: laid out, with comments. Retable
+// gives the table that turns the copy as it stands into the original the
+// edit was merged into, so the copy can stay as the agent knows it.
+func TestRetable(t *testing.T) {
+	src := "// Package a is a test.\npackage a\n\n// F returns one.\nfunc F() int {\n\treturn 1 // one\n}\n\n//go:noinline\nfunc G() int { return 2 }\n"
+	min, table := minify(t, src)
+	for _, c := range []struct{ name, old, new string }{
+		{"laid out", "func F()int{return 1}", "func F() int {\n\tx := 3\n\treturn x\n}"},
+		{"with comments", "func F()int{return 1}", "// F returns three.\nfunc F() int {\n\treturn 3 // three\n}"},
+		{"a new function", "func G()int{return 2}", "func G()int{return 2}\n\n// H is new.\nfunc H() int {\n\treturn 5\n}"},
+		{"nothing changed", "return 1", "return 1"},
+	} {
+		edited := strings.Replace(min, c.old, c.new, 1)
+		merged, err := p.Merge([]byte(src), []byte(edited), table)
+		if err != nil {
+			t.Fatalf("%s: Merge: %v", c.name, err)
+		}
+		again, err := p.Retable([]byte(edited), merged, table)
+		if err != nil {
+			t.Fatalf("%s: Retable: %v", c.name, err)
+		}
+		if back, err := p.Restore([]byte(edited), again); err != nil || string(back) != string(merged) {
+			t.Errorf("%s: Restore = %q, %v; want %q", c.name, back, err, merged)
+		}
+	}
+	// A copy that holds other code than the original has no table.
+	if _, err := p.Retable([]byte("package a\nfunc F()int{return 9}\n"), []byte(src), table); err == nil {
+		t.Error("Retable of a copy with other code: no error")
+	}
+	// Short names stay short in the copy, and the table still says which.
+	short, table, err := p.Minify([]byte(shortNamesSrc), nil, plugin.Options{ShortNames: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	again, err := p.Retable(short, []byte(shortNamesSrc), table)
+	if err != nil {
+		t.Fatalf("short names: %v", err)
+	}
+	if back, err := p.Restore(short, again); err != nil || string(back) != shortNamesSrc {
+		t.Errorf("short names: Restore = %q, %v", back, err)
+	}
+	was, _ := plugin.TableNames(table)
+	now, _ := plugin.TableNames(again)
+	if len(was) == 0 || !reflect.DeepEqual(was, now) {
+		t.Errorf("names %v became %v", was, now)
+	}
+}
+
+const shortNamesSrc = "package a\n\nfunc compute(inputValue int) int {\n\tintermediateResult := inputValue * inputValue\n\treturn intermediateResult + inputValue + intermediateResult\n}\n"
+
+// A declaration longer than a line of ordinary width goes on over several
+// lines, broken where a statement ends or after a comma. A part of it can
+// then be read, and a search shows the line of a match, not a whole function.
+func TestMinifyWrapsLongLines(t *testing.T) {
+	var b strings.Builder
+	b.WriteString("package p\n\nfunc f() {\n")
+	for i := 0; i < 200; i++ {
+		fmt.Fprintf(&b, "\tcall(%d)\n", i)
+	}
+	b.WriteString("}\n\nvar table = []int{\n")
+	for i := 0; i < 400; i++ {
+		fmt.Fprintf(&b, "\t%d,\n", 1000+i)
+	}
+	b.WriteString("}\n\nfunc short() { a(); b() }\n")
+	min, _ := minify(t, b.String())
+	lines := strings.Split(strings.TrimSuffix(min, "\n"), "\n")
+	if len(lines) < 20 {
+		t.Fatalf("%d lines:\n%s", len(lines), min)
+	}
+	for _, l := range lines {
+		if len(l) > wrap+16 {
+			t.Errorf("a line of %d bytes: %s", len(l), l)
+		}
+		if strings.HasSuffix(l, ";") {
+			t.Errorf("a semicolon before a line break: %s", l)
+		}
+	}
+	for _, want := range []string{"\nfunc f(){call(0);call(1);", "\nvar table=[]int{1000,1001,", "\nfunc short(){a();b()}\n"} {
+		if !strings.Contains(min, want) {
+			t.Errorf("no %q in:\n%s", want, min)
+		}
+	}
+}
+
+// A copy kept as an agent wrote it shows the agent's comments, and since
+// that edit was merged the original has them too. The next edit must not
+// bring them in a second time, wherever it falls.
+func TestMergeTakesCommentsOfAKeptCopyOnce(t *testing.T) {
+	src := "package a\n\n// F is documented.\nfunc F() int {\n\treturn 1 // one\n}\n"
+	min, table := minify(t, src)
+	copy := strings.Replace(min, "return 1}", "x := 1 // set\n\t// then give it back\n\treturn x\n}\n\n// G is new.\nfunc G() {}", 1)
+	orig := []byte(src)
+	step := func(name, old, new string) {
+		t.Helper()
+		if old != "" {
+			if !strings.Contains(copy, old) {
+				t.Fatalf("%s: the copy has no %q", name, old)
+			}
+			copy = strings.Replace(copy, old, new, 1)
+		}
+		merged, err := p.Merge(orig, []byte(copy), table)
+		if err != nil {
+			t.Fatalf("%s: Merge: %v", name, err)
+		}
+		for _, c := range []string{"// F is documented.", "// set", "// then give it back", "// G is new."} {
+			if n := strings.Count(string(merged), c); n != 1 {
+				t.Errorf("%s: %q is there %d times:\n%s", name, c, n, merged)
+			}
+		}
+		if table, err = p.Retable([]byte(copy), merged, table); err != nil {
+			t.Fatalf("%s: Retable: %v", name, err)
+		}
+		orig = merged
+	}
+	step("the first edit", "", "")
+	step("next to a comment at a line's end", "x := 1", "x := 1 + 0")
+	step("in the statement under a comment", "return x", "return x + 0")
+	step("a statement put in under a comment", "\treturn x", "\tprintln(x)\n\treturn x")
+	step("elsewhere in the file", "func G() {}", "func G() { _ = 0 }")
+	step("the statement under a comment replaced", "println(x)", "panic(x)")
+	if want := "\t// then give it back\n\tpanic(x)\n\treturn x + 0"; !strings.Contains(string(orig), want) {
+		t.Errorf("no %q in:\n%s", want, orig)
+	}
+}
+
+// A comment that a kept copy shows is the agent's to change, like code.
+// One the copy does not show stays, as it does for a minified copy.
+func TestMergeChangesTheCommentsACopyShows(t *testing.T) {
+	src := "package a\n\n// F is documented.\nfunc F() int {\n\treturn 1 // one\n}\n"
+	min, table := minify(t, src)
+	copy := strings.Replace(min, "return 1}", "x := 1 // set\n\t// then give it back\n\treturn x\n}\n\n// G is new.\n// It does nothing.\nfunc G() {}", 1)
+	orig := []byte(src)
+	step := func(name, old, new string, want ...string) {
+		t.Helper()
+		if !strings.Contains(copy, old) {
+			t.Fatalf("%s: the copy has no %q", name, old)
+		}
+		copy = strings.Replace(copy, old, new, 1)
+		merged, err := p.Merge(orig, []byte(copy), table)
+		if err != nil {
+			t.Fatalf("%s: Merge: %v", name, err)
+		}
+		if table, err = p.Retable([]byte(copy), merged, table); err != nil {
+			t.Fatalf("%s: Retable: %v", name, err)
+		}
+		if back, err := p.Restore([]byte(copy), table); err != nil || string(back) != string(merged) {
+			t.Fatalf("%s: Restore = %q, %v", name, back, err)
+		}
+		orig = merged
+		for _, w := range want {
+			if absent := strings.TrimPrefix(w, "!"); (absent != w) == strings.Contains(string(orig), absent) {
+				t.Errorf("%s: want %q of:\n%s", name, w, orig)
+			}
+		}
+	}
+	step("the first edit", "", "", "// F is documented.", "x := 1 // set\n\t// one\n\t// then give it back\n\treturn x", "// G is new.\n// It does nothing.\nfunc G() {}")
+	step("a comment at a line's end reworded", "// set", "// start at one", "x := 1 // start at one\n\t// one\n", "!// set")
+	step("a comment above a statement reworded", "// then give it back", "// hand it back", "\t// hand it back\n\t// one\n\treturn x", "!then give")
+	step("a line of a doc comment taken out", "// It does nothing.\n", "", "// G is new.\nfunc G() {}", "!It does nothing")
+	step("a doc comment reworded", "// G is new.", "// G does nothing at all.", "// G does nothing at all.\nfunc G() {}", "!G is new")
+	step("a comment taken out with its statement", "x := 1 // start at one\n\t// hand it back\n\treturn x", "return 1", "!start at one", "!hand it back", "// F is documented.", "return 1")
+	step("a comment taken out, the code left", "// G does nothing at all.\n", "", "!G does nothing", "}\n\nfunc G() {}", "// F is documented.")
+}
+
+// An agent that cannot see a doc comment writes one of its own above the
+// declaration, and later rewords it. The one it never saw stays through
+// both.
+func TestMergeKeepsHiddenCommentsNextToShownOnes(t *testing.T) {
+	const hidden = "// F is documented.\n// At some length.\n"
+	src := "package a\n\n" + hidden + "func F() int {\n\treturn 1\n}\n"
+	min, table := minify(t, src)
+	copy, orig := min, []byte(src)
+	for _, step := range []struct{ old, new, want string }{
+		{"func F()", "// F gives one.\nfunc F()", "package a\n\n// F gives one.\n" + hidden + "func F() int {"},
+		{"// F gives one.", "// F gives 1.", "package a\n\n// F gives 1.\n" + hidden + "func F() int {"},
+		{"// F gives 1.\n", "", src},
+	} {
+		copy = strings.Replace(copy, step.old, step.new, 1)
+		merged, err := p.Merge(orig, []byte(copy), table)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if table, err = p.Retable([]byte(copy), merged, table); err != nil {
+			t.Fatal(err)
+		}
+		if orig = merged; !strings.HasPrefix(string(orig), step.want) {
+			t.Errorf("after %q:\n%s", step.new, orig)
+		}
+	}
+}
+
+// The table of a kept copy leaves out the comments the copy has in the
+// same place, so that Merge can tell them from those it does not show.
+func TestRetableLeavesSharedCommentsOut(t *testing.T) {
+	src := "package a\n\n// F is documented.\nfunc F() int {\n\tx := 1 // set\n\n\t// then give it back\n\treturn x // one\n}\n"
+	copy := "package a\nfunc F()int{x := 1   // set\n// then give it back\nreturn x}\n"
+	table, err := p.Retable([]byte(copy), []byte(src), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if back, err := p.Restore([]byte(copy), table); err != nil || string(back) != src {
+		t.Fatalf("Restore = %q, %v", back, err)
+	}
+	splices, err := plugin.TableSplices(table)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var put string
+	for _, s := range splices {
+		put += string(s.Ins) + "|"
+	}
+	for _, c := range []string{"// set", "// then give it back"} {
+		if strings.Contains(put, c) {
+			t.Errorf("%q is in the table: %q", c, put)
+		}
+	}
+	for _, c := range []string{"// F is documented.", "// one"} {
+		if !strings.Contains(put, c) {
+			t.Errorf("%q is not in the table: %q", c, put)
+		}
 	}
 }
