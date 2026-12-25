@@ -76,16 +76,53 @@ Two things to know before relying on it:
 
 ## Use with Claude Code
 
+Laconic comes as a Claude Code plugin. Once it is installed there is
+nothing to run: every session in a git repository with Go files reads the
+compact copies and writes through them.
+
+### Install the plugin
+
+You need:
+
+- Claude Code on Linux or macOS;
+- `git`;
+- `curl`, or Go 1.25 or later, so that the plugin can get its binary.
+
+**1. Install.** In a terminal:
+
+```sh
+claude plugin install laconic --marketplace stgleb/laconic
+```
+
+or, inside a Claude Code session:
+
 ```
 /plugin install laconic --marketplace stgleb/laconic
 ```
 
-That line needs Claude Code 2.1.275 or later. On an older one:
-`/plugin marketplace add stgleb/laconic`, then
-`/plugin install laconic@laconic`.
+This adds this repository as a plugin marketplace and installs the plugin
+from it for your user, so it is on in all your projects. It needs
+Claude Code 2.1.275 or later. On an older one, do the two steps apart:
 
-There is nothing else to set up. In every later session, in any git
-repository that has Go files:
+```sh
+claude plugin marketplace add stgleb/laconic
+claude plugin install laconic@laconic
+```
+
+**2. Start a new session.** Plugins are loaded when a session starts, so
+quit Claude Code and open it again in your repository.
+
+**3. Check that it is on.**
+
+```sh
+claude plugin list        # shows laconic@laconic, enabled
+ls .laconic               # in the repository, after the first session
+```
+
+Then ask Claude to read a Go file: what it gets has no comments and one
+declaration to a line.
+
+### What happens in a session
 
 - **At the start of the session** the mirror is built, or brought up to
   date, and the agent is told how files are served. No `laconic.json` is
@@ -101,17 +138,89 @@ repository that has Go files:
 - **`Glob`** leaves `.laconic/` out of its results. `Grep` and shell
   commands see the real files.
 
-The first session fetches the `laconic` binary for the machine from this
-repository's releases into `~/.cache/laconic` and checks its SHA-256. There
-are builds for Linux and macOS, amd64 and arm64; elsewhere, or if the
-download fails, it is built with `go install`. If neither works the plugin
-says so when a session starts and does nothing.
+All it writes in a repository is `.laconic/`, which ignores itself in git
+and can be deleted at any time. Outside a git repository, and in one
+without Go files, the plugin does nothing.
 
-`LACONIC_OFF=1` in the environment turns the plugin off. All it writes in a
-repository is `.laconic/`, which ignores itself in git and can be deleted
-at any time.
+### The binary
 
-Before relying on it:
+The plugin itself is three small files; the work is done by the `laconic`
+binary. The first session gets it:
+
+1. It downloads the build for your machine from the release of this
+   repository that has the plugin's version, and checks its SHA-256 against
+   the release's `checksums.txt`. There are builds for Linux and macOS,
+   amd64 and arm64.
+2. If there is no such build, no `curl`, or the checksum is wrong, it runs
+   `go install github.com/stgleb/laconic/cmd/laconic@v<version>`.
+3. If neither works, the plugin says so when a session starts and does
+   nothing. Sessions go on as if it were not installed.
+
+A version that has no release yet has nothing to download and no tag to
+build from. For that case see [From a checkout](#from-a-checkout).
+
+The binary is kept in `~/.cache/laconic` (`$XDG_CACHE_HOME/laconic` if that
+is set), one file per version, so later sessions start without a download.
+
+| Variable | Effect |
+| --- | --- |
+| `LACONIC_OFF=1` | The plugin does nothing in sessions started with it. |
+| `LACONIC_BIN=/path/to/laconic` | Run this binary; download and build nothing. |
+| `LACONIC_RELEASES=<url>` | Fetch release builds from here instead of GitHub: a mirror inside your network, for example. Expects `<url>/v<version>/laconic_<os>_<arch>` and `checksums.txt` beside it. |
+
+### For a whole team
+
+Install for the project instead of for yourself, from the repository's
+root:
+
+```sh
+claude plugin marketplace add stgleb/laconic --scope project
+claude plugin install laconic@laconic --scope project
+```
+
+This writes `.claude/settings.json`:
+
+```json
+{
+  "extraKnownMarketplaces": {
+    "laconic": {
+      "source": { "source": "github", "repo": "stgleb/laconic" }
+    }
+  },
+  "enabledPlugins": {
+    "laconic@laconic": true
+  }
+}
+```
+
+Commit that file. People who open the repository and trust it are then
+asked by Claude Code to install the plugin, and each confirms once.
+
+### Update, turn off, remove
+
+```sh
+claude plugin update laconic@laconic      # then start a new session
+claude plugin disable laconic@laconic     # off, still installed
+claude plugin enable laconic@laconic
+claude plugin uninstall laconic@laconic
+claude plugin marketplace remove laconic
+```
+
+An update brings a new version number, and the binary of that version is
+fetched by the next session. To clean up after an uninstall, delete
+`~/.cache/laconic` and the `.laconic/` folder of each repository.
+
+### From a checkout
+
+To try a change, or a version that has no release yet, build the binary and
+load the plugin's folder for one session:
+
+```sh
+go build -o /tmp/laconic ./cmd/laconic
+LACONIC_BIN=/tmp/laconic claude --plugin-dir ./claude
+```
+
+### Before relying on it
 
 - **Prompts and diffs name the copy.** A permission prompt for an edit, and
   the diff Claude Code shows for it, are of the compact copy. Review changes
@@ -126,7 +235,10 @@ Before relying on it:
 - Cloud sessions do not load plugins installed for a user, and Windows is
   not supported.
 
-## Install
+## Install the command-line tool
+
+The plugin does not need this. Install the tool to use laconic by hand, or
+with another agent.
 
 Requires Go 1.25 or later.
 
@@ -158,6 +270,11 @@ laconic hook <event>   # answer a Claude Code hook; the plugin runs this
   settings. Commit it.
 - `.laconic/`, holding the mirror, the restore tables and the state. It
   ignores itself in git.
+
+`laconic.json` is optional. The Claude Code plugin sets a repository up
+without one, with the default settings: the Go plugin, short names off.
+`status`, `sync` and `verify` work in such a repository too. Write the file
+only to change a setting; the plugin then follows it.
 
 ### What sync does
 
@@ -255,12 +372,29 @@ What it costs:
 ```sh
 go test ./...          # everything; the standard-library run takes a minute or two
 go test -short ./...   # quicker: only part of the standard library
-go test ./e2e          # builds the binary and runs it on this repo's own code
+go test ./e2e          # builds the binary and runs it on this repo's own code,
+                       # and checks the Claude Code plugin's files and script
+claude plugin validate claude   # the plugin manifest and hooks
 python3 bench/bench.py # runs it on gin, caddy and fzf; see bench/README.md
 ```
 
 This repository uses laconic on itself: `laconic.json` is checked in, and the
 end-to-end tests build, vet and test the minified copy of our own source in
 place of the originals.
+
+### Releasing
+
+The plugin downloads the binary of its own version, so a version is three
+things that must agree: `version` in `claude/.claude-plugin/plugin.json`,
+`version=` in `claude/scripts/laconic`, and a git tag.
+
+1. Set the new version in both files. `go test ./e2e` fails if they differ.
+2. Merge to `main`, then push the tag: `git tag v0.2.0 && git push origin v0.2.0`.
+3. The `release` workflow checks the tag against the two files, runs the
+   short tests, builds `laconic_<os>_<arch>` for Linux and macOS on amd64
+   and arm64, and publishes them with `checksums.txt` as a GitHub release.
+
+People who have the plugin get the new version with
+`claude plugin update laconic@laconic`.
 
 See [ARCHITECTURE.md](ARCHITECTURE.md) for how it is put together.

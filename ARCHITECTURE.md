@@ -11,6 +11,8 @@ internal/hook      answers Claude Code hook events
 plugin             the Plugin interface, the registry, the restore-table format
 plugins/golang     the Go plugin: minify, restore, merge, short names
 claude             the Claude Code plugin: manifest, hooks, binary fetcher
+.claude-plugin     the marketplace file that offers the plugin
+.github/workflows  the release build of the binaries the plugin fetches
 e2e                end-to-end tests against this repo's own source
 bench              benchmark against three outside projects
 ```
@@ -47,6 +49,18 @@ type Plugin interface {
 kept, so a copy changes only where its original did. `Options` carries the
 settings of `laconic.json`, today only `ShortNames`. `Merge` gets the table
 that was made together with the copy that was edited.
+
+A plugin can also be a `Formatter`:
+
+```go
+type Formatter interface {
+	Format(src []byte) ([]byte, error)
+}
+```
+
+`Format` lays out source that was written without care for layout. The
+mirror calls it for a new file an agent wrote in the compact style, before
+that file becomes an original. The Go plugin runs gofmt.
 
 Plugins are compiled into the binary and add themselves to the registry from
 an `init` function, the way `database/sql` drivers do. `cmd/laconic` pulls one
@@ -100,6 +114,14 @@ inside a string.
 
 String and raw-string literals are copied byte for byte, line breaks
 included.
+
+To know where the top level is, Minify keeps the stack of brackets that
+are open at each token. A semicolon is written as a line break when the
+stack is empty, or holds only the `(` of a top-level group.
+
+A change to what Minify writes must raise `format` in `internal/mirror`.
+That number is part of the stamp `Sync` compares, and is what makes
+existing mirrors rebuild.
 
 ### Directives
 
@@ -259,9 +281,26 @@ what it would write there: the minifier's format number, the plugins and
 the settings. So a mirror made by an older build, or before `laconic.json`
 changed, is never served as it is.
 
-`laconic.json` is optional. `init` writes it; the hooks open the repository
-with `OpenDefault`, which uses the file if it is there and the defaults if
-not, and writes nothing outside `.laconic/`.
+`laconic.json` is optional. There are three ways to open a repository:
+
+```
+Open(root, true)    init: writes laconic.json if there is none
+Open(root, false)   sync, status, verify: needs laconic.json or a mirror
+                    that is set up already; otherwise "run laconic init"
+OpenDefault(root)   the hooks: never fails for want of either, writes nothing
+```
+
+Without the file the defaults apply: every registered plugin, short names
+off. `HasSources` tells the hooks whether a repository has anything to
+mirror, so that one without Go files gets no `.laconic/` at all.
+
+Besides `Restored` and `Warnings`, `Sync` fills `Rejected`: for each edited
+copy that was not applied, the reason. The hooks pass it to the agent.
+
+`Adopt(rel)` makes an original of a copy that has none. If
+`mirror/x/b.go` exists, `x/b.go` does not, and state has no entry for it,
+the copy's content is formatted by the plugin's `Format` and written to
+`x/b.go`. The next `Sync` then sees a new original and makes its copy.
 
 `Lock` makes `.laconic/lock` as a directory, which only one process can do,
 and removes it when the work is done. `init`, `sync` and every hook that
@@ -278,12 +317,55 @@ original.
 
 ## The Claude Code plugin
 
-`claude/` is the plugin as Claude Code installs it, and
-`.claude-plugin/marketplace.json` at the root offers it. It holds no logic:
-`hooks/hooks.json` sends three events to `scripts/laconic hook <event>`,
-and that script runs the binary, fetching it on first use (the release
-build for the machine, checked against the release's `checksums.txt`, or
-`go install` of the same version). `internal/hook` does the work.
+### Files
+
+```
+.claude-plugin/marketplace.json     offers one plugin, "laconic", at ./claude
+claude/.claude-plugin/plugin.json   name, version, hosts the script reaches
+claude/hooks/hooks.json             three events, each: scripts/laconic hook <event>
+claude/scripts/laconic              POSIX sh: finds or fetches the binary, runs it
+.github/workflows/release.yml       builds the binaries when a v* tag is pushed
+```
+
+The plugin holds no logic. `internal/hook` does the work, inside the same
+binary as the CLI: `laconic hook <event>` reads the event from standard
+input and writes the answer to standard output.
+
+The script is in `scripts/`, not `bin/`: nothing needs `laconic` on the
+agent's PATH, and claude.ai refuses plugins that have a `bin/` folder.
+
+### Install and the binary
+
+Installing copies `claude/` into Claude Code's plugin cache, and only that
+folder. The Go source does not come along, so the script has to get a
+binary from elsewhere. In order:
+
+1. `LACONIC_BIN`, if set, is run as it is.
+2. `~/.cache/laconic/laconic-<version>` (under `XDG_CACHE_HOME` if set), if
+   it exists.
+3. `curl` fetches `laconic_<os>_<arch>` from the GitHub release
+   `v<version>`, or from `LACONIC_RELEASES`. Its SHA-256 must be the one in
+   the release's `checksums.txt`; then it is moved into the cache.
+4. `go install github.com/stgleb/laconic/cmd/laconic@v<version>` into a
+   temporary `GOBIN`, then into the cache.
+5. Failing all that, the script exits 0, so no tool call is held up. For
+   `session-start` it first prints a `systemMessage` that says the plugin
+   is inactive.
+
+`<version>` is written in the script and in `plugin.json`, and the release
+is the git tag `v<version>`. Three things keep them in step: an e2e test
+compares the two files, the release workflow refuses a tag that differs
+from either, and a binary is cached under its version, so a plugin update
+fetches the build that belongs to it.
+
+The release workflow runs the short tests, builds for Linux and macOS on
+amd64 and arm64 with `CGO_ENABLED=0`, writes `checksums.txt`, and publishes
+all five files as a GitHub release.
+
+`hooks.json` gives `SessionStart` 300 seconds, because the first one may
+download or build, and the tool hooks 60.
+
+### Events
 
 ```
 SessionStart              sync; tell the agent how files are served
@@ -293,6 +375,32 @@ PostToolUse  Edit, Write  of a copy: merge it into the original, or say why not
                           of an original: rebuild its copy
 PostToolUse  Glob         take .laconic/ out of the result
 ```
+
+What each one answers, in Claude Code's hook JSON. No output means "carry
+on unchanged", which is the answer for every file laconic does not mirror.
+
+```
+SessionStart         hookSpecificOutput.additionalContext
+                       how files are served, where the copies are
+PreToolUse Read      hookSpecificOutput.updatedInput
+                       the call's input with file_path set to the copy
+                     hookSpecificOutput.additionalContext
+                       the copy's path, and that it counts as read
+PreToolUse Write     hookSpecificOutput.permissionDecision "deny"
+                     hookSpecificOutput.permissionDecisionReason
+                       edit the copy at this path instead
+PostToolUse Edit,    hookSpecificOutput.additionalContext
+            Write      "Applied to <file>." or "Created <file>."
+                     or decision "block" with reason
+                       the change was not applied, and why
+PostToolUse Glob     hookSpecificOutput.updatedToolOutput
+                       the result without .laconic/ entries, counts lowered
+```
+
+A `Glob` whose pattern or path names `.laconic` is left alone: the mirror
+is what was asked for.
+
+### Why the agent edits the copy
 
 The agent reads a file by its real path and edits the copy by the copy's
 path. That split is forced by how Claude Code checks an `Edit`, as observed
@@ -307,17 +415,27 @@ in version 2.1.358:
   path. So after a redirected `Read` the copy is what the agent may edit,
   and the note sent with each `Read` gives its path.
 - Replacing what `Read` returned, with a `PostToolUse` hook, leaves the
-  original as the file that was read, and an `Edit` with the copy's text
-  then fails the second check.
+  original as the file that was read. An `Edit` with the copy's text then
+  fails, because that text is not in the original.
 
-Other points:
+Two designs were tried and dropped for these reasons: redirecting both
+`Read` and `Edit` to the copy, and replacing the output of `Read` while
+translating the strings of `Edit`.
+
+### Other points
 
 - A hook does nothing outside a git work tree, in a repository with no file
-  a plugin handles, or with `LACONIC_OFF` set.
+  a plugin handles, or with `LACONIC_OFF` set. The root is asked of git and
+  not guessed, so a stray Go file in a home folder sets nothing up.
+- The project is `CLAUDE_PROJECT_DIR`, or the event's `cwd` without it. The
+  CLI's `-C` flag has no say in a hook.
 - A redirected `Read` carries no permission decision, so the user's own
   rules still decide whether it runs.
-- A file written at a copy's path that has no original becomes one: the
-  plugin's `Format` lays it out (gofmt for Go) and `Sync` makes its copy.
+- Every `Read` of a source file syncs first, so the copy served is never
+  older than the original. A `Read` of any other file does not sync: it
+  costs a process start, a `git rev-parse` and a read of `state.json`.
+- A file written at a copy's path that has no original becomes one, through
+  `Adopt`.
 - An edit that `Sync` rejects is reported with `decision: block`, which
   shows the reason to the agent. By then the copy is rebuilt from the
   original.
