@@ -510,7 +510,11 @@ func TestGrepSearchesTheCopies(t *testing.T) {
 		// search tool was started, not from the folder searched: in the
 		// mirror it holds at any depth. A type cannot be told of the
 		// ending; the mirror holds source files only, and it is left out.
-		if _, typed := got["type"]; got["path"] != c.path || got["pattern"] != c.in["pattern"] || got["glob"] != c.glob || typed || got["output_mode"] != c.in["output_mode"] {
+		pattern := c.in["pattern"]
+		if pattern == "return 1" {
+			pattern = "return ?1" // a copy may have no space where the file has one
+		}
+		if _, typed := got["type"]; got["path"] != c.path || got["pattern"] != pattern || got["glob"] != c.glob || typed || got["output_mode"] != c.in["output_mode"] {
 			t.Errorf("%s: updatedInput = %v", c.name, got)
 		}
 		if note, has := s["additionalContext"]; has {
@@ -543,6 +547,37 @@ func TestGrepSearchesTheCopies(t *testing.T) {
 		in["cwd"] = root
 		if answer := run(t, "pre-tool-use", in); answer != nil {
 			t.Errorf("%s: answer %v", name, answer)
+		}
+	}
+}
+
+// An agent writes a pattern for the code as gofmt lays it out. A copy has
+// none of those spaces, and the pattern found nothing there: the agent read
+// the file to find the function. The search of the copies runs with a
+// pattern in which a space may be absent.
+func TestGrepPatternAllowsForTheCompactForm(t *testing.T) {
+	root := repo(t, map[string]string{"a.go": src, "x/b.go": src, "notes.txt": "func F() int\n"})
+	run(t, "session-start", map[string]any{"cwd": root})
+	for name, more := range map[string]map[string]any{
+		"a file":   {"path": filepath.Join(root, "a.go")},
+		"a folder": {"glob": "*.go"},
+		"all":      {},
+	} {
+		in := map[string]any{"pattern": `func F\(\) int`, "output_mode": "content"}
+		for k, v := range more {
+			in[k] = v
+		}
+		ev := tool("Grep", in)
+		ev["cwd"] = root
+		s := part(t, run(t, "pre-tool-use", ev))
+		got, _ := s["updatedInput"].(map[string]any)
+		if got["pattern"] != `func ?F\(\) ?int` {
+			t.Errorf("%s: the search goes on with %q", name, got["pattern"])
+		}
+		// The files that are not copies are looked through with the
+		// pattern as it was written.
+		if note, _ := s["additionalContext"].(string); name == "all" && !strings.Contains(note, "notes.txt") {
+			t.Errorf("%s: note %q", name, note)
 		}
 	}
 }
