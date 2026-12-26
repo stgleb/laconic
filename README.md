@@ -434,10 +434,11 @@ only to change a setting; the plugin then follows it.
 | Both | The original wins. The mirror edit is saved under `.laconic/rejected/` with a warning. |
 | The original was deleted | Its mirror copy and table are removed. |
 
-How new code is laid out after a merge depends on the file. If the original
-was gofmt-formatted, gofmt formats the result. If it was not, nothing is
-reformatted: new statements go on lines of their own at the surrounding
-indentation, written as the agent typed them.
+New code is laid out as gofmt lays it out. If the original was
+gofmt-formatted, gofmt formats the result. If gofmt would change the file
+somewhere, as it would an older file with a comment it now spaces
+otherwise, gofmt lays out the lines of the edit only: every line the edit
+does not touch stays as it is, byte for byte.
 
 A comment at the end of a line stays there when the edit changes or extends
 that line. A new function or type at the top level gets a blank line above

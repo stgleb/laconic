@@ -18,9 +18,10 @@ import (
 // neighbours, the original bytes go back in: spacing, line breaks, comments.
 // Around the edit, a comment stays with the token it belongs to: the rest of
 // the line after a token is that token's, the lines above a token are the
-// next token's. New tokens are written as typed; gofmt then lays them out if
-// orig was gofmt-formatted, otherwise their statements are put on lines of
-// their own at the indentation in force.
+// next token's. New tokens are written as typed, and gofmt then lays them
+// out: all of the file if orig was gofmt-formatted, otherwise the lines of
+// the edit and no others (laid). If that cannot be done they stay as typed,
+// their statements on lines of their own at the indentation in force.
 //
 // Where the copy shows names in a short form, table says which, and the
 // short forms in edited are turned back first. A name typed in full is taken
@@ -89,10 +90,11 @@ func (Plugin) Merge(orig, edited, table []byte) ([]byte, error) {
 		}
 	}
 
-	formatted := false
-	if f, err := format.Source(orig); err == nil && bytes.Equal(f, orig) {
-		formatted = true
-	}
+	// base is orig as gofmt lays it out, if gofmt can read it. A file that
+	// is laid out like that already is formatted again as a whole.
+	base, err := format.Source(orig)
+	readable := err == nil
+	formatted := readable && bytes.Equal(base, orig)
 
 	var out []byte
 	depth, braces, header, headerDepth := 0, 0, false, 0
@@ -237,6 +239,12 @@ func (Plugin) Merge(orig, edited, table []byte) ([]byte, error) {
 		}
 	} else if _, err := scan(out); err != nil {
 		return nil, err
+	} else if readable {
+		// gofmt would change the file somewhere. It lays out what the
+		// edit changed, and nothing else.
+		if with, ok := laid(orig, base, out); ok {
+			out = with
+		}
 	}
 	// What is left must be a Go file, if the original was one. go/format
 	// does not see to that: it takes a list of declarations or statements

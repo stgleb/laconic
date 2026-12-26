@@ -292,13 +292,18 @@ is left as it is. The steps below then see real names only.
    new tokens follow a token on its line, the comment that ended the line is
    held back and written after them: `x := 1 // one` edited to `x := 3`
    keeps `// one`.
-6. New tokens are written as typed. If the original was gofmt-formatted, gofmt
-   runs over the result and only has work to do around the edit. If it was
-   not, nothing is reformatted: a line break or a `;` between new
-   statements becomes a line break at the indentation in force, and a `;`
-   inside a `for`, `if` or `switch` header stays. A new `func`, `type`,
-   `var` or `const` at the top level gets a blank line above it, or above
-   the comment written over it.
+6. New tokens are written as typed, and gofmt then lays them out. If the
+   original was gofmt-formatted, gofmt runs over the result and only has
+   work to do around the edit. If it was not, gofmt is not run over the
+   file, which would change lines the edit never touched: it lays out the
+   lines of the edit and no others, as
+   [Files gofmt would change](#files-gofmt-would-change) describes. For
+   the case that this cannot be done, the edit is first written so that it
+   can stay as typed: a line break or a `;` between new statements becomes
+   a line break at the indentation of the line before, and a `;` inside a
+   `for`, `if` or `switch` header stays. A new `func`, `type`, `var` or
+   `const` at the top level gets a blank line above it, or above the
+   comment written over it.
 7. Comments the copy showed are the agent's to change. The table says
    which those are: the comments of the original that lie outside
    everything the table puts back. For a minified copy that is the
@@ -333,6 +338,45 @@ is left as it is. The steps below then see real names only.
 
 Merging an unedited copy returns the original unchanged; the tests check
 this across the standard library.
+
+#### Files gofmt would change
+
+gofmt formats a file whole, and a file that gofmt would change anywhere is
+not laconic's to format: an edit of one line would come back with every
+line changed that gofmt lays out otherwise. It takes little for a file to
+be one of these. One comment is enough, `//range(start, stop)` above a
+function, to which gofmt has given a space since Go 1.19; so is a
+`// +build` line without its `//go:build`. Up to version 0.3.0 an edit of
+such a file was left as it was typed into the copy: compact, on lines of
+their own at the indentation of the line before, which after an opening
+brace is one step short. The line after the edit lost its indentation
+too.
+
+`laid` (`layout.go`) lays out the edit and nothing else:
+
+1. gofmt formats two texts, the original and the result of step 6. Both
+   are now in gofmt's layout, so where they differ, line by line, is the
+   edit: the lines it adds as gofmt writes them, with lines around them
+   that gofmt lines up or indents anew because of it.
+2. The lines of the formatted original are paired with the lines of the
+   original itself. Two lines pair if they are the same but for spaces and
+   tabs. Where gofmt joined, split, dropped or reworded lines there are no
+   pairs: a stretch of one text stands for a stretch of the other.
+3. The original is written again. A line the edit keeps is written as the
+   original has it, byte for byte. Lines the edit adds come from gofmt's
+   text and go after the line before them. A line the edit changes or
+   takes out is left out. A stretch without pairs is written as the
+   original has it when the edit only passes by; when the edit reaches
+   into it, gofmt's lines stand for all of it.
+4. gofmt must make of the result exactly what it made of the result of
+   step 6. If it does not, that result is kept, as typed.
+
+Lines are paired along a shortest edit script (`pair`, Myers' algorithm).
+Its memory grows with the square of the number of lines that differ, and
+past 2,000 of them it gives up; the edit then stays as typed as well.
+
+What the edit adds is in gofmt's layout whatever the file looks like. In a
+file indented with spaces the new lines are indented with tabs.
 
 ## The mirror
 
@@ -833,7 +877,10 @@ is synced first, since the command may have changed the files it names.
   unformatted input; a build of the minified copy of a cgo file in each
   layout the cgo tool reads a preamble from; where a copy's lines break;
   merge cases (change, insert, delete with and without comments, added
-  comments, comments of a kept copy, unformatted originals); the table for
+  comments, comments of a kept copy); edits of files gofmt would change,
+  beside the lines it would change and in them, each compared with the
+  same edit of the formatted file; the pairing of lines against a longest
+  common subsequence; the table for
   an edited copy; the line of a copy for a line of its file; short names
   (what is chosen, what is kept from an earlier table, edits through short
   forms, rejected edits); and a run over every Go file under `GOROOT/src`,
@@ -970,6 +1017,11 @@ mirrors it and builds Go from the mirror copies, every command included.
 - **Merge alignment is quadratic** in the size of the edited region and
   gives up above about 16 million token pairs, treating the whole region as
   rewritten; comments inside it are then lost.
+- **A very large edit of a file gofmt would change stays as typed.** Past
+  2,000 lines that differ, the lines of the edit are not picked out of
+  gofmt's text: the new code is compact and barely indented, and the line
+  after it loses its indentation, as with every edit of such a file
+  before. The code is right; `gofmt -w` on the file sets it straight.
 - **The lock is local.** It keeps laconic's own processes apart. An editor
   or a formatter can still change an original while a merge is being
   written.

@@ -331,6 +331,29 @@ func TestACopyThatIsNoFileDoesNotTouchTheRealOne(t *testing.T) {
 	}
 }
 
+// An older file is not as today's gofmt leaves it: one comment without a
+// space after its slashes is enough. An Edit of its copy reaches the file
+// laid out as gofmt lays code out all the same. The line after the edit
+// keeps its indentation, and the comment stays as it was written.
+func TestAnEditOfAFileGofmtWouldChangeIsLaidOut(t *testing.T) {
+	old := "package a\n\n//f(a) doubles.\nfunc f(a int) int {\n\tif a < 0 {\n\t\treturn 0\n\t}\n\treturn 2 * a\n}\n"
+	root := repo(t, map[string]string{"a.go": old})
+	run(t, "session-start", map[string]any{"cwd": root})
+	mirror := copyPath(root, "a.go")
+	head := "func f(a int)int{\n"
+	if copy := read(t, mirror); strings.Count(copy, head) != 1 {
+		t.Fatalf("copy = %q", copy)
+	}
+	write(t, mirror, strings.Replace(read(t, mirror), head, head+"n:=0\nfor i:=0;i<3;i++{\nn+=i}\n_=n\n", 1)) // what the Edit tool did
+	if answer := run(t, "post-tool-use", tool("Edit", map[string]any{"file_path": mirror})); answer != nil {
+		t.Errorf("answer = %v", answer)
+	}
+	want := strings.Replace(old, "func f(a int) int {\n", "func f(a int) int {\n\tn := 0\n\tfor i := 0; i < 3; i++ {\n\t\tn += i\n\t}\n\t_ = n\n", 1)
+	if got := read(t, filepath.Join(root, "a.go")); got != want {
+		t.Errorf("the real file:\n--- got\n%s--- want\n%s", got, want)
+	}
+}
+
 // The agent goes on from the text it wrote: the copy is not put back in
 // compact form under its hands. That waits for the next session.
 func TestEditedCopyStaysAsWrittenForTheSession(t *testing.T) {
