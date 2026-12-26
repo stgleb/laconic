@@ -37,16 +37,16 @@ func TestMinify(t *testing.T) {
 	cases := []struct{ name, src, want string }{
 		{"readme example",
 			"package p\n\nimport \"fmt\"\n\n// Start runs it.\nfunc (s *Server) Start(ctx context.Context) error {\n\tif err := s.init(ctx); err != nil {\n\t\treturn fmt.Errorf(\"init: %w\", err) // wrap\n\t}\n\treturn nil\n}\n",
-			"package p\nimport\"fmt\"\nfunc(s*Server)Start(ctx context.Context)error{if err:=s.init(ctx);err!=nil{return fmt.Errorf(\"init: %w\",err)};return nil}\n"},
+			"package p\nimport\"fmt\"\nfunc(s*Server)Start(ctx context.Context)error{\nif err:=s.init(ctx);err!=nil{\nreturn fmt.Errorf(\"init: %w\",err)}\nreturn nil}\n"},
 		{"not gofmt formatted",
 			"package p\nfunc  F( ) {   x := 1\n\n\n  _ = x }\n",
-			"package p\nfunc F(){x:=1;_=x}\n"},
+			"package p\nfunc F(){x:=1\n_=x}\n"},
 		{"needed spaces",
 			"package p\n\nvar _ = a - -b + +c/ *d&^e& ^f\n\nfunc f() { c <- v; x := 1 .f; return - - 1 }\n",
 			"package p\nvar _=a- -b+ +c/ *d&^e& ^f\nfunc f(){c<-v;x:=1 .f;return- -1}\n"},
 		{"line breaks inside expressions and literals",
 			"package p\n\nvar x = []int{\n\t1,\n\t2,\n}\n\nvar s = `a\n\tb`\n\nfunc f() int {\n\treturn 1 +\n\t\t2\n}\n",
-			"package p\nvar x=[]int{1,2,}\nvar s=`a\n\tb`\nfunc f()int{return 1+2}\n"},
+			"package p\nvar x=[]int{\n1,2,}\nvar s=`a\n\tb`\nfunc f()int{\nreturn 1+2}\n"},
 		{"build constraint and go directives",
 			"// Copyright.\n\n//go:build linux && !cgo\n// +build linux,!cgo\n\n// Package p.\npackage p\n\nimport _ \"embed\"\n\n//go:embed x.txt\nvar x string\n\n// F is hot.\n//\n//go:noinline\nfunc F() {}\n\n//go:generate stringer -type=T\n",
 			"//go:build linux && !cgo\n// +build linux,!cgo\n\npackage p\nimport _\"embed\"\n//go:embed x.txt\nvar x string\n//go:noinline\nfunc F(){}\n//go:generate stringer -type=T\n"},
@@ -67,10 +67,16 @@ func TestMinify(t *testing.T) {
 			"package p\nvar a=1\nfunc f(){}\n"},
 		{"example test output",
 			"package p_test\n\n// ExampleF shows F.\nfunc ExampleF() {\n\t// say it\n\tfmt.Println(\"a\")\n\t// Output:\n\t// a\n}\n\nfunc ExampleG() {\n\tfmt.Println(\"b\")\n\t// Unordered output: b\n}\n",
-			"package p_test\nfunc ExampleF(){fmt.Println(\"a\")\n// Output:\n// a\n}\nfunc ExampleG(){fmt.Println(\"b\")\n// Unordered output: b\n}\n"},
-		{"one declaration to a line, also inside a group",
+			"package p_test\nfunc ExampleF(){\nfmt.Println(\"a\")\n// Output:\n// a\n}\nfunc ExampleG(){\nfmt.Println(\"b\")\n// Unordered output: b\n}\n"},
+		{"one declaration or statement to a line, also inside a group",
 			"package p\n\nimport (\n\t\"a\"\n\t\"b\"\n)\n\nconst (\n\tA = iota\n\tB\n)\n\ntype T struct {\n\tX int\n\tY int\n}\n\nfunc f() {\n\tvar (\n\t\tx = 1\n\t\ty = 2\n\t)\n\t_, _ = x, y\n}\n",
-			"package p\nimport(\"a\"\n\"b\")\nconst(A=iota\nB)\ntype T struct{X int;Y int}\nfunc f(){var(x=1;y=2);_,_=x,y}\n"},
+			"package p\nimport(\"a\"\n\"b\")\nconst(A=iota\nB)\ntype T struct{\nX int\nY int}\nfunc f(){\nvar(x=1\ny=2)\n_,_=x,y}\n"},
+		{"a block's body starts a line where it did in the source",
+			"package p\n\nfunc F() {\n\tif a {\n\t\tb()\n\t\tc()\n\t} else {\n\t\td()\n\t}\n\te()\n}\n\nfunc G() { a(); b() }\n",
+			"package p\nfunc F(){\nif a{\nb()\nc()}else{\nd()}\ne()}\nfunc G(){a();b()}\n"},
+		{"cases of a switch",
+			"package p\n\nfunc S(x int) {\n\tswitch x {\n\tcase 1:\n\t\ta()\n\t\tb()\n\tdefault:\n\t\tc()\n\t}\n}\n",
+			"package p\nfunc S(x int){\nswitch x{\ncase 1:a()\nb()\ndefault:c()}}\n"},
 		{"empty", "", ""},
 		{"only a comment", "// nothing here\n", ""},
 	}
@@ -175,11 +181,13 @@ func TestMerge(t *testing.T) {
 	cases := []struct{ name, edited, old, new string }{
 		{"no edit", min, "", ""},
 		{"change a value", edit("y:=2", "y:=20"), "y := 2", "y := 20"},
-		{"insert a statement", edit("y:=2;", "y:=2;if y>1{y--};"),
+		{"insert a statement", edit("y:=2\n", "y:=2\nif y>1{\ny--}\n"),
 			"\ty := 2\n", "\ty := 2\n\tif y > 1 {\n\t\ty--\n\t}\n"},
-		{"delete a statement, its comment goes, the neighbour's stays", edit("y:=2;return x+y", "return x"),
+		{"insert a statement, typed with semicolons", edit("y:=2\n", "y:=2;if y>1{y--};"),
+			"\ty := 2\n", "\ty := 2\n\tif y > 1 {\n\t\ty--\n\t}\n"},
+		{"delete a statement, its comment goes, the neighbour's stays", edit("y:=2\nreturn x+y", "return x"),
 			"\tx := 1 // one\n\t// about y\n\ty := 2\n\treturn x + y // sum\n", "\tx := 1   // one\n\treturn x // sum\n"},
-		{"delete a function with its doc comment", edit("func B(){fmt.Println(\"b\")}\n", ""),
+		{"delete a function with its doc comment", edit("func B(){\nfmt.Println(\"b\")}\n", ""),
 			"// B is second.\n// It prints.\nfunc B() {\n\tfmt.Println(\"b\") // say b\n}\n\n", ""},
 		{"add a function between two", edit("func C(){}", "func N()int{return 7};func C(){}"),
 			"// C is third.\nfunc C() {}", "func N() int { return 7 }\n\n// C is third.\nfunc C() {}"},
@@ -191,7 +199,9 @@ func TestMerge(t *testing.T) {
 			"\tx := 1 // one", "\tx := 3 // one"},
 		{"extend the end of a line, its comment stays", edit("return x+y", "return x+y+1"),
 			"\treturn x + y // sum", "\treturn x + y + 1 // sum"},
-		{"change the end of a line and add a statement after it", edit("x:=1", "x:=3;x++"),
+		{"change the end of a line and add a statement after it", edit("x:=1", "x:=3\nx++"),
+			"\tx := 1 // one\n", "\tx := 3 // one\n\tx++\n"},
+		{"the same, typed with a semicolon", edit("x:=1", "x:=3;x++"),
 			"\tx := 1 // one\n", "\tx := 3 // one\n\tx++\n"},
 		{"add a function at the end, on a line of its own", edit("func C(){}\n", "func C(){}\nfunc Z(){}\n"),
 			"func C() {}\n", "func C() {}\n\nfunc Z() {}\n"},
@@ -229,11 +239,19 @@ func TestMerge(t *testing.T) {
 func TestMergeUnformattedOriginal(t *testing.T) {
 	base := "package p\n\n  // F is odd.\n  func F( ) int {\n      x := 1   // one\n      return x\n  }\n"
 	min, _ := minify(t, base)
-	edited := strings.Replace(min, "x:=1;", "x:=1;x++;for i:=0;i<3;i++{x+=i};", 1)
-	got, err := p.Merge([]byte(base), []byte(edited), nil)
+	if !strings.Contains(min, "x:=1\n") {
+		t.Fatalf("copy = %q", min)
+	}
 	want := "package p\n\n  // F is odd.\n  func F( ) int {\n      x := 1   // one\n      x++\n      for i:=0;i<3;i++{x+=i}\n      return x\n  }\n"
-	if err != nil || string(got) != want {
-		t.Errorf("got %q, %v\nwant %q", got, err, want)
+	// New statements, typed a line each as the copy has them, or with
+	// semicolons: either way they get lines of their own in the original,
+	// at the indentation in force.
+	for _, typed := range []string{"x:=1\nx++\nfor i:=0;i<3;i++{x+=i}\n", "x:=1;x++;for i:=0;i<3;i++{x+=i};"} {
+		edited := strings.Replace(min, "x:=1\n", typed, 1)
+		got, err := p.Merge([]byte(base), []byte(edited), nil)
+		if err != nil || string(got) != want {
+			t.Errorf("typed %q:\n got %q, %v\nwant %q", typed, got, err, want)
+		}
 	}
 }
 
@@ -359,11 +377,14 @@ func TestRetable(t *testing.T) {
 	src := "// Package a is a test.\npackage a\n\n// F returns one.\nfunc F() int {\n\treturn 1 // one\n}\n\n//go:noinline\nfunc G() int { return 2 }\n"
 	min, table := minify(t, src)
 	for _, c := range []struct{ name, old, new string }{
-		{"laid out", "func F()int{return 1}", "func F() int {\n\tx := 3\n\treturn x\n}"},
-		{"with comments", "func F()int{return 1}", "// F returns three.\nfunc F() int {\n\treturn 3 // three\n}"},
+		{"laid out", "func F()int{\nreturn 1}", "func F() int {\n\tx := 3\n\treturn x\n}"},
+		{"with comments", "func F()int{\nreturn 1}", "// F returns three.\nfunc F() int {\n\treturn 3 // three\n}"},
 		{"a new function", "func G()int{return 2}", "func G()int{return 2}\n\n// H is new.\nfunc H() int {\n\treturn 5\n}"},
 		{"nothing changed", "return 1", "return 1"},
 	} {
+		if !strings.Contains(min, c.old) {
+			t.Fatalf("%s: the copy has no %q: %q", c.name, c.old, min)
+		}
 		edited := strings.Replace(min, c.old, c.new, 1)
 		merged, err := p.Merge([]byte(src), []byte(edited), table)
 		if err != nil {
@@ -402,10 +423,11 @@ func TestRetable(t *testing.T) {
 
 const shortNamesSrc = "package a\n\nfunc compute(inputValue int) int {\n\tintermediateResult := inputValue * inputValue\n\treturn intermediateResult + inputValue + intermediateResult\n}\n"
 
-// A declaration longer than a line of ordinary width goes on over several
-// lines, broken where a statement ends or after a comma. A part of it can
-// then be read, and a search shows the line of a match, not a whole function.
-func TestMinifyWrapsLongLines(t *testing.T) {
+// A statement has a line to itself, so a part of a function can be read and
+// a search shows the statement that matches, not the function around it. A
+// long list of values has no statement end to break at: it is broken after
+// a comma, at a line of ordinary width.
+func TestMinifyBreaksLines(t *testing.T) {
 	var b strings.Builder
 	b.WriteString("package p\n\nfunc f() {\n")
 	for i := 0; i < 200; i++ {
@@ -429,7 +451,7 @@ func TestMinifyWrapsLongLines(t *testing.T) {
 			t.Errorf("a semicolon before a line break: %s", l)
 		}
 	}
-	for _, want := range []string{"\nfunc f(){call(0);call(1);", "\nvar table=[]int{1000,1001,", "\nfunc short(){a();b()}\n"} {
+	for _, want := range []string{"\nfunc f(){\ncall(0)\ncall(1)\n", "\ncall(199)}\n", "\nvar table=[]int{\n1000,1001,", "\nfunc short(){a();b()}\n"} {
 		if !strings.Contains(min, want) {
 			t.Errorf("no %q in:\n%s", want, min)
 		}

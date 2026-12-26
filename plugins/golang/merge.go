@@ -181,7 +181,11 @@ func (Plugin) Merge(orig, edited, table []byte) ([]byte, error) {
 					typed = "\n" + indentOf(out)
 				case blank:
 					typed = "\n\n" + indentOf(out)
-				case !formatted && !header && strings.Contains(typed, ";"):
+				case !formatted && (typed == "\n" || !header && strings.Contains(typed, ";")):
+					// What gofmt would do for a formatted file: a new
+					// statement, typed after a semicolon or on a bare
+					// new line as a copy has them, gets a line at the
+					// indentation in force.
 					typed = "\n" + indentOf(out)
 				}
 				out = append(out, typed...)
