@@ -366,8 +366,8 @@ func copyEnd(line string) (file, rest string, ok bool) {
 	}
 }
 
-// numbered takes apart what follows a file's name on a line of a search's
-// output: ":12:text" where the pattern matched, "-12-text" on a line shown
+// numbered takes apart what follows a file's name on a line that a search
+// printed: ":12:text" where the pattern matched, "-12-text" on a line shown
 // around a match.
 func numbered(s string) (num int, match bool, text string, ok bool) {
 	if len(s) < 3 || s[0] != ':' && s[0] != '-' {
