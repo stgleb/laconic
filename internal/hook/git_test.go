@@ -68,6 +68,12 @@ func TestGitIsGivenLaconicAsItsFilter(t *testing.T) {
 	if !strings.Contains(note, "`git diff`") || !strings.Contains(note, "compact") || strings.Contains(note, "--stat") {
 		t.Errorf("the agent is told: %q", note)
 	}
+	// The compact form has no comments, so a diff of it is empty where
+	// only a comment changed. An agent that wrote one is told, or it
+	// takes its change for lost.
+	if !strings.Contains(note, "a change to a comment does not show") {
+		t.Errorf("the agent is not told that git leaves comments out: %q", note)
+	}
 	// What a shell command of the session finds, read back with git itself.
 	if got := sh(t, root, envFile, `echo "$FOO $GIT_CONFIG_COUNT"; git config --get diff.laconic.textconv; git config --get core.attributesFile; git check-attr diff -- a.go x/b.go notes.txt`); !strings.HasPrefix(got, "1 2\n'") ||
 		!strings.Contains(got, "' textconv\n"+attrs+"\n") || !strings.Contains(got, "a.go: diff: laconic\nx/b.go: diff: laconic\nnotes.txt: diff: unspecified\n") {
