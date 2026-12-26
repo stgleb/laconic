@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"github.com/stgleb/laconic/internal/mirror"
+	"github.com/stgleb/laconic/plugin"
 )
 
 // searched returns what a Grep is to search, a folder or a file: its
@@ -34,9 +35,28 @@ func searched(root string, ev event) (path, rel string, ok bool) {
 	return path, rel, true
 }
 
-// grep points a search that reaches source files at their compact copies.
-// The mirror holds no other files, so such a search finds nothing in them;
-// the agent is told which of them hold a match.
+// forCopies sets the pattern of a search that is about to run on copies to
+// the one that finds there what the agent's pattern finds in the files. The
+// plugins that made the copies are asked, each named once.
+func forCopies(input map[string]any, plugins ...string) {
+	pattern, ok := input["pattern"].(string)
+	if !ok {
+		return
+	}
+	slices.Sort(plugins)
+	for _, name := range slices.Compact(plugins) {
+		p, _ := plugin.Get(name)
+		if s, ok := p.(plugin.Searcher); ok {
+			pattern = s.SearchPattern(pattern)
+		}
+	}
+	input["pattern"] = pattern
+}
+
+// grep points a search that reaches source files at their compact copies,
+// with a pattern that allows for how a copy is spelled. The mirror holds no
+// other files, so such a search finds nothing in them; the agent is told
+// which of them hold a match.
 func grep(root string, ev event) (any, error) {
 	path, rel, ok := searched(root, ev)
 	if !ok {
@@ -52,6 +72,7 @@ func grep(root string, ev event) (any, error) {
 			return nil, nil
 		}
 		input["path"] = r.MirrorPath(rel)
+		forCopies(input, e.Plugin)
 		return redirect(input, ""), nil
 	}
 	if st, err := os.Stat(path); err != nil || !st.IsDir() {
@@ -62,8 +83,7 @@ func grep(root string, ev event) (any, error) {
 		return nil, err
 	}
 	want := filter(ev.Input)
-	sources := false
-	var others []string
+	var sources, others []string
 	for _, f := range files {
 		below := f
 		if rel != "" {
@@ -75,14 +95,15 @@ func grep(root string, ev event) (any, error) {
 			continue
 		}
 		if e := r.Files[f]; e != nil && e.Status == mirror.Mirrored {
-			sources = true
+			sources = append(sources, e.Plugin)
 		} else {
 			others = append(others, f)
 		}
 	}
-	if !sources {
+	if len(sources) == 0 {
 		return nil, nil
 	}
+	forCopies(input, sources...)
 	input["path"] = filepath.Join(mirrorDir(root), filepath.FromSlash(rel))
 	// A filter by type cannot be told that a copy has an ending of its
 	// own; the mirror holds source files only, so without the type the
