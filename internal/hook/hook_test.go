@@ -592,7 +592,11 @@ func TestGrepResultsNameTheFilesThemselves(t *testing.T) {
 	in["tool_response"] = map[string]any{"mode": "content", "numFiles": 0.0, "filenames": []any{},
 		"content": ".laconic/mirror/a.go.lc:2:func F()int{\n.laconic/mirror/a.go.lc-3-return 1}\n.laconic/mirror/x/b.go.lc:2:[Omitted long matching line]\n.laconic/mirror/x.lc/c.go.lc:7:x:=\".lc:\"", "numLines": 4.0}
 	out, _ := part(t, run(t, "post-tool-use", in))["updatedToolOutput"].(map[string]any)
-	if out["content"] != "a.go:2:func F()int{\na.go-3-return 1}\nx/b.go:2:[Omitted long matching line]\nx.lc/c.go:7:x:=\".lc:\"" || out["numLines"] != 4.0 {
+	// A file is named once, on a line of its own, and its lines follow
+	// with their numbers: the path in front of every line was a fifth of
+	// what a search returned. A match that begins a declaration says
+	// where the declaration ends.
+	if out["content"] != "a.go\n2..3:func F()int{\n3-return 1}\nx/b.go\n2..3:[Omitted long matching line]\nx.lc/c.go\n7:x:=\".lc:\"" || out["numLines"] != 4.0 {
 		t.Errorf("content: updatedToolOutput = %v", out)
 	}
 	in["tool_response"] = map[string]any{"mode": "files_with_matches", "numFiles": 2.0,
@@ -607,6 +611,80 @@ func TestGrepResultsNameTheFilesThemselves(t *testing.T) {
 	in["tool_response"] = map[string]any{"mode": "content", "content": "docs/x.md:1:F"}
 	if answer := run(t, "post-tool-use", in); answer != nil {
 		t.Errorf("answer = %v", answer)
+	}
+}
+
+const two = "package a\n\n// F is long.\nfunc F() int {\n\tx := 1\n\treturn x\n}\n\nfunc G() int {\n\treturn 2\n}\n"
+
+// An agent that sees where a function ends reads that function. One that
+// does not asks for a guess at it, 200 lines or 400, or for 40 lines after
+// the match. So a match on the first line of a declaration is numbered
+// first..last, and lines asked for after it stop where it ends.
+func TestGrepResultsSayWhereADeclarationEnds(t *testing.T) {
+	root := repo(t, map[string]string{"a.go": two})
+	run(t, "session-start", map[string]any{"cwd": root})
+	if got, want := read(t, copyPath(root, "a.go")), "package a\nfunc F()int{\nx:=1\nreturn x}\nfunc G()int{\nreturn 2}\n"; got != want {
+		t.Fatalf("the copy is %q", got)
+	}
+	mirror := filepath.Join(root, ".laconic/mirror")
+	const at = ".laconic/mirror/a.go.lc"
+	for _, c := range []struct {
+		name    string
+		in      map[string]any
+		content string
+		want    string // "" for an answer that leaves the result as it is
+	}{
+		{"lines after a declaration", map[string]any{"path": mirror, "-A": 4.0},
+			at + ":2:func F()int{\n" + at + "-3-x:=1\n" + at + "-4-return x}\n" + at + "-5-func G()int{\n" + at + "-6-return 2}",
+			"a.go\n2..4:func F()int{\n3-x:=1\n4-return x}"},
+		{"lines around it are all kept", map[string]any{"path": mirror, "-C": 1.0},
+			at + "-1-package a\n" + at + ":2:func F()int{\n" + at + "-3-x:=1",
+			"a.go\n1-package a\n2..4:func F()int{\n3-x:=1"},
+		{"lines before and after", map[string]any{"path": mirror, "-A": 4.0, "-B": 1.0},
+			at + "-1-package a\n" + at + ":2:func F()int{\n" + at + "-3-x:=1\n" + at + "-4-return x}\n" + at + "-5-func G()int{\n" + at + "-6-return 2}",
+			"a.go\n1-package a\n2..4:func F()int{\n3-x:=1\n4-return x}\n5-func G()int{\n6-return 2}"},
+		{"a match inside a function", map[string]any{"path": mirror, "-A": 2.0},
+			at + ":3:x:=1\n" + at + "-4-return x}\n" + at + "-5-func G()int{",
+			"a.go\n3:x:=1\n4-return x}\n5-func G()int{"},
+		{"two declarations", map[string]any{"path": mirror, "-A": 3.0},
+			at + ":2:func F()int{\n" + at + "-3-x:=1\n" + at + "-4-return x}\n" + at + ":5:func G()int{\n" + at + "-6-return 2}",
+			"a.go\n2..4:func F()int{\n3-x:=1\n4-return x}\n5..6:func G()int{\n6-return 2}"},
+		{"groups apart", map[string]any{"path": mirror, "-A": 1.0},
+			at + ":2:func F()int{\n" + at + "-3-x:=1\n--\n" + at + ":5:func G()int{\n" + at + "-6-return 2}",
+			"a.go\n2..4:func F()int{\n3-x:=1\n--\n5..6:func G()int{\n6-return 2}"},
+		// A search of one file names no file on its lines.
+		{"one file", map[string]any{"path": copyPath(root, "a.go"), "-A": 9.0},
+			"2:func F()int{\n3-x:=1\n4-return x}\n5-func G()int{\n6-return 2}",
+			"2..4:func F()int{\n3-x:=1\n4-return x}"},
+		{"one file, nothing to add", map[string]any{"path": copyPath(root, "a.go")}, "3:x:=1", ""},
+		{"one file, and a line that is not of it", map[string]any{"path": copyPath(root, "a.go")},
+			"2:func F()int{\nx: no number\n--\n[Showing results with pagination = limit: 2]",
+			"2..4:func F()int{\nx: no number\n--\n[Showing results with pagination = limit: 2]"},
+		{"a line that names no copy", map[string]any{"path": mirror},
+			at + ":3:x:=1\n.laconic/mirror/notes:1:x\n" + at + ":5:func G()int{",
+			"a.go\n3:x:=1\nnotes:1:x\na.go\n5..6:func G()int{"},
+	} {
+		c.in["pattern"], c.in["output_mode"] = "x", "content"
+		in := tool("Grep", c.in)
+		in["cwd"] = root
+		in["tool_response"] = map[string]any{"mode": "content", "numFiles": 0.0, "filenames": []any{}, "content": c.content, "numLines": 5.0}
+		answer := run(t, "post-tool-use", in)
+		if c.want == "" {
+			if answer != nil {
+				t.Errorf("%s: answer %v", c.name, answer)
+			}
+			continue
+		}
+		if out, _ := part(t, answer)["updatedToolOutput"].(map[string]any); out["content"] != c.want {
+			t.Errorf("%s: content\n%s\nwant\n%s", c.name, out["content"], c.want)
+		}
+	}
+	// A count is a number for each file, not lines of it.
+	in := tool("Grep", map[string]any{"pattern": "x", "path": mirror, "output_mode": "count"})
+	in["cwd"] = root
+	in["tool_response"] = map[string]any{"mode": "count", "content": at + ":2", "numMatches": 2.0}
+	if out, _ := part(t, run(t, "post-tool-use", in))["updatedToolOutput"].(map[string]any); out["content"] != "a.go:2" {
+		t.Errorf("a count: %v", out)
 	}
 }
 
