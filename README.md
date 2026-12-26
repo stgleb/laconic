@@ -146,7 +146,11 @@ Measured so far:
   notes and the agent's checks of its edits came on top. Version 0.4.0
   says where a declaration begins and ends, lays a search out by file,
   and says less. These are single runs, and the same session run twice
-  differed by 7% to 57%: the direction is plain, the size is not.
+  differed by 7% to 57%: the direction is plain, the size is not. No
+  agent of those asked for a long file whole. Four of the fixes were run
+  again with the agent told to open the long file first: 114,064 tokens
+  without the plugin and 74,714 with version 0.4.0, 34.5% fewer, the
+  agent reading the outline and then the lines it needed.
   [bench/README.md](bench/README.md#real-sessions) has the method and the
   numbers.
 
@@ -413,8 +417,10 @@ LACONIC_BIN=/tmp/laconic claude --plugin-dir ./claude
   no call refused and no edit lost. What 0.4.0 adds (a long file as its
   outline, a search laid out by file with the lines a declaration spans,
   a pattern made for the copies) has been run that way only, and not in
-  Claude Code itself; and none of its sessions asked for a long file with
-  no limit, so the outline was not read in one. Not tried: sessions that
+  Claude Code itself. None of those sessions asked for a long file with
+  no limit, so four more were run that were told to open one: each read
+  the outline, then parts of the copy, and made its fix. Not tried:
+  sessions that
   compact or resume, short names, macOS.
 - **On a very large repository each call waits.** Every hook call looks
   at all files for changes, and a `Read`, `Edit`, `Write`, `Grep` or shell
