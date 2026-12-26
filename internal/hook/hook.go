@@ -47,8 +47,9 @@ var events = map[string]func(root string, ev event) (any, error){
 }
 
 // Run handles one event, named as on the command line: session-start,
-// pre-tool-use, post-tool-use or post-tool-use-failure. in is the event as Claude Code describes
-// it; what Run writes to out is the answer, and no answer means "carry on".
+// pre-tool-use, post-tool-use or post-tool-use-failure. in is the event as
+// Claude Code describes it; what Run writes to out is the answer, and no
+// answer means "carry on".
 //
 // Outside a git repository, in one with nothing to mirror, and with
 // LACONIC_OFF set, Run does nothing.

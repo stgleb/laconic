@@ -5,7 +5,7 @@ mirror that applies plugins to a repository. A small CLI sits on top, and a
 Claude Code plugin calls the CLI from its hooks.
 
 ```
-cmd/laconic        CLI: init, sync, status, verify, hook
+cmd/laconic        CLI: init, sync, status, verify, hook, textconv
 internal/mirror    walks the repo, owns .laconic/, decides which side is stale
 internal/hook      answers Claude Code hook events
 plugin             the Plugin interface, the registry, the restore-table format
@@ -14,7 +14,7 @@ claude             the Claude Code plugin: manifest, hooks, binary fetcher
 .claude-plugin     the marketplace file that offers the plugin
 .github/workflows  the release build of the binaries the plugin fetches
 e2e                end-to-end tests against this repo's own source
-bench              benchmark against three outside projects
+bench              benchmarks: outside projects, Go's own tree, an agent's calls
 ```
 
 Only the standard library is used.
@@ -75,6 +75,31 @@ what `Minify` would write: a copy as an agent edited it, laid out by hand
 and with comments. It fails unless the two hold the same code. With it the
 mirror can leave an edited copy alone; see [Sync](#sync).
 
+A `Liner`:
+
+```go
+type Liner interface {
+	Lines(src, min []byte, lines []int) ([]int, error)
+}
+```
+
+`Lines` says on which line of a copy the code of a line of the original
+is. The copy may be in any layout, as long as the two hold the same code.
+With it the hooks tell an agent where a place is that a compiler or a test
+names; see [Lines of the real file](#lines-of-the-real-file).
+
+And `Patterned`:
+
+```go
+type Patterned interface {
+	Patterns() []string
+}
+```
+
+`Patterns` names the files a plugin takes, `*.go`, for a tool that is told
+in patterns which files are meant. The hooks hand them to git; see
+[Git's filter](#gits-filter).
+
 Plugins are compiled into the binary and add themselves to the registry from
 an `init` function, the way `database/sql` drivers do. `cmd/laconic` pulls one
 in with a blank import. Which plugins run in a repository is decided by
@@ -112,12 +137,14 @@ inside a string.
    comments that are directives.
 3. Write the kept tokens with a separator chosen per pair:
    - a line break around a directive;
-   - where the scanner had inserted a semicolon, unless `)` or `}`
-     follows: a line break between top-level declarations, between the
-     entries of a top-level `import`, `const`, `var` or `type` group, and
-     where the line has reached 160 bytes (`wrap`); `;` anywhere else;
-   - a line break after a comma, where the line has reached 160 bytes: a
-     long list of values has no statement end to break at;
+   - a line break where the scanner had inserted a semicolon, unless `)`
+     or `}` follows: a statement, a declaration and an entry of a group
+     each get a line;
+   - a line break after a `{` whose line ended there in the source, unless
+     `}` follows: the body of a block starts a line, and what was written
+     on one line stays on one;
+   - a line break after a comma, where the line has reached 160 bytes
+     (`wrap`): a long list of values has no statement end to break at;
    - one space where the two tokens would otherwise scan as something else
      (`a - -b`, `x < -y`, `return nil`), and between `import` and `"C"`;
    - nothing otherwise.
@@ -130,16 +157,36 @@ inside a string.
 String and raw-string literals are copied byte for byte, line breaks
 included.
 
-To know where the top level is, Minify keeps the stack of brackets that
-are open at each token. A semicolon is written as a line break when the
-stack is empty, or holds only the `(` of a top-level group.
+So a copy has a line to a statement: about half the lines of its file.
+The tools an agent reads with go by lines. `Grep` shows the lines that
+match, and `Read` takes a part of a file as a count of lines and puts a
+number in front of each. Copies have been laid out three ways.
+`bench/calls.py` counts what an agent's calls cost, and was run on the
+last two:
 
-So a declaration starts a line, and a long one goes on over lines of about
-160 bytes. A break in place of a semicolon costs nothing and one after a
-comma costs a byte. Without them a function is one line, however long: a
-part of it cannot be read, a search shows the whole of it for one match or,
-as Claude Code's `Grep` does above 500 columns, nothing at all, and a line
-past what `Read` gives out in one call cannot be read in any way.
+- **One line to a declaration**, as copies were at first. A whole read is
+  cheapest, but a function is one line, however long: a part of it cannot
+  be read, a search shows the whole of it for one match or, as Claude
+  Code's `Grep` does above 500 columns, nothing at all, and a line past
+  what `Read` gives out in one call cannot be read in any way.
+- **Lines filled to 160 bytes**, broken where a statement ends, as in
+  version 0.2.0. Every match brought 160 bytes along: a search cost 1.9
+  times the same search of the real files, and a call for 50 lines
+  returned 3.4 times what 50 lines of the file are.
+- **A line to a statement**, as now. A search costs 12% to 22% less than
+  on the real files. A call for 50 lines returns 13% to 19% more than 50
+  lines of the file, and half as many calls read the file. A whole read
+  saves 33%, where filled lines saved 37% to 39%: there are three times
+  the line numbers.
+
+A break in place of a semicolon costs nothing; one after a `{` or a comma
+costs a byte. A copy that kept every line of its file, with only
+indentation and comments gone, was tried on chi as well: its searches cost
+what these do, and a whole read saved 22%.
+
+What is still packed is a list of values. A table written an entry to a
+line comes out in lines of 160 bytes, and a call for some lines of it
+returns several times what the same lines of the file would.
 
 A change to what Minify writes must raise `format` in `internal/mirror`.
 That number is part of the stamp `Sync` compares, and is what makes
@@ -247,10 +294,11 @@ is left as it is. The steps below then see real names only.
    keeps `// one`.
 6. New tokens are written as typed. If the original was gofmt-formatted, gofmt
    runs over the result and only has work to do around the edit. If it was
-   not, nothing is reformatted: a `;` between new statements becomes a line
-   break at the indentation in force, except inside a `for`, `if` or `switch`
-   header. A new `func`, `type`, `var` or `const` at the top level gets a
-   blank line above it, or above the comment written over it.
+   not, nothing is reformatted: a line break or a `;` between new
+   statements becomes a line break at the indentation in force, and a `;`
+   inside a `for`, `if` or `switch` header stays. A new `func`, `type`,
+   `var` or `const` at the top level gets a blank line above it, or above
+   the comment written over it.
 7. Comments the copy showed are the agent's to change. The table says
    which those are: the comments of the original that lie outside
    everything the table puts back. For a minified copy that is the
@@ -293,14 +341,24 @@ laconic.json               enabled plugins and settings (committed)
   state.json               one entry per source file
   format                   what the copies were made with: see Sync
   lock                     held by the one process working on the mirror
-  mirror/<same path>       the minified copy
+  mirror/<same path>.lc    the minified copy
   mirror/.ignore           "!*": lets a search that names the mirror in
   map/<same path>.map      its restore table
-  rejected/<same path>     mirror edits that were not applied
+  rejected/<same path>.lc  mirror edits that were not applied
+  told/<conversation>      the files an agent was told the copy of
+  gitattributes            the files git shows in compact form, and
+  gitfilter                that it does, in this session: see Git's filter
 ```
 
 The folder name starts with a dot on purpose: the Go tool skips such
 directories, so `go build ./...` and `go test ./...` never see the copies.
+
+The ending of a copy's name (`CopyExt`) is for the tools that do not skip
+them. gofmt goes by the name alone: `gofmt -w .` takes every file that ends
+in `.go`, in any folder. Named as their files are, as copies were, all of
+them were laid out anew by that one command, and the agent's next `Edit`
+looked for text that was gone from the file. A search finds the copies by
+the ending too, and shows them without it; see [Events](#events).
 
 A search tool that honours `.gitignore`, as ripgrep does, skips the folder
 too, also when it is told to search `mirror/`: the `*` one level up still
@@ -343,14 +401,18 @@ laid out anew by a formatter. The reason is the agent: it goes on editing
 the text it wrote, and Claude Code looks for that text in the file before
 any hook is asked. A copy put back in minified form under its hands made
 the next `Edit` fail with "string not found", once in every session
-measured. Without `KeepEdits`, at the start of a session and in `laconic
-sync`, loose copies are minified again. A rejected edit always rebuilds.
+measured. Without `KeepEdits`, when a new conversation starts and in
+`laconic sync`, loose copies are minified again. A session also starts
+when a conversation is resumed or forked, and once more after it is
+compacted. Such a conversation still holds the text it wrote, and edits
+by it: for those starts the hook sets `KeepEdits` too, and the copies
+stay. A rejected edit always rebuilds.
 
 The same holds for a file the agent has just written whole, which it knows
 as it wrote it. If the file is new to the mirror and was written at its
 own path (`Written`, set by the hook after a `Write`), or was made from a
 copy by `Adopt`, its copy is the text as written, marked `loose`, until
-the next session.
+the next conversation.
 
 Rebuilding means: minify, restore, compare with the original, and either
 write copy and table or mark the file `passthrough`. The table being
@@ -361,7 +423,10 @@ the original is not touched and the copy is saved under `rejected/`.
 changed. `Sync` does the same by itself when `.laconic/format` does not say
 what it would write there: the minifier's format number, the plugins and
 the settings. So a mirror made by an older build, or before `laconic.json`
-changed, is never served as it is.
+changed, is never served as it is. Copies that an older build named as
+their files are get the ending first (`takeOver`), so that an edit of one
+that was not synced yet is still found and merged; whatever else is left in
+`mirror/` without the ending is removed.
 
 `laconic.json` is optional. There are three ways to open a repository:
 
@@ -404,7 +469,7 @@ original.
 ```
 .claude-plugin/marketplace.json     offers one plugin, "laconic", at ./claude
 claude/.claude-plugin/plugin.json   name, version, hosts the script reaches
-claude/hooks/hooks.json             three events, each: scripts/laconic hook <event>
+claude/hooks/hooks.json             four events, each: scripts/laconic hook <event>
 claude/scripts/laconic              POSIX sh: finds or fetches the binary, runs it
 .github/workflows/release.yml       builds the binaries; publishes them when run by hand or on a v* tag
 ```
@@ -452,12 +517,15 @@ download or build, and the tool hooks 60.
 ### Events
 
 ```
-SessionStart              sync, loose copies made compact again; tell the
-                          agent how files are served
+SessionStart              sync; loose copies are made compact again, unless
+                          the conversation goes on (resume, fork, compact);
+                          make laconic git's filter for the session's shell;
+                          tell the agent how files are served
 PreToolUse   Read         sync; point it at the copy, whole or in part
 PreToolUse   Write        sync; point it at the copy
 PreToolUse   Edit         sync; point it at the copy if the copy holds the
-                          text to replace, refuse it otherwise
+                          text to replace, refuse it otherwise. For an
+                          Edit that names the copy: sync, and no more
 PreToolUse   Grep         sync; point a search that reaches source files
                           at the mirror
 PreToolUse   Bash         refuse a command that prints or writes an original
@@ -465,7 +533,9 @@ PostToolUse  Edit, Write  merge the copy into the original, or say why not;
                           a new file's copy is the file as written
 PostToolUse  Grep         show mirror paths as the files' own
 PostToolUse  Glob         take .laconic/ out of the result
-PostToolUse  Bash         take lines that name .laconic/ out of the output
+PostToolUse  Bash         take lines that name .laconic/ out of the output;
+                          give the copy's line for the places it names
+PostToolUseFailure  Bash  the same lines, for a command that failed
 ```
 
 The rule behind the table: the agent never gets the text of an original
@@ -477,15 +547,19 @@ on unchanged", which is the answer for every file laconic does not mirror.
 ```
 SessionStart         hookSpecificOutput.additionalContext
                        how files are served, where the copies are
+                     and, added to the file CLAUDE_ENV_FILE names,
+                       the settings that make laconic git's filter
 PreToolUse Read,     hookSpecificOutput.updatedInput
            Write,      the call's input with file_path set to the copy
-           Edit      Read only: hookSpecificOutput.additionalContext
+           Edit      Read only, once for a file in a conversation:
+                     hookSpecificOutput.additionalContext
                        one line: the copy's path, for changes, and
                        that it needs no second Read
                      Edit only, text not in the copy:
                        permissionDecision "deny", with the copy's path
 PreToolUse Grep      hookSpecificOutput.updatedInput
-                       the call's input with path set to the mirror
+                       the call's input with path set to the mirror,
+                       glob set for the copies' names, and no type
                      hookSpecificOutput.additionalContext
                        the other files that hold a match, if any
 PreToolUse Bash      hookSpecificOutput.permissionDecision "deny"
@@ -496,11 +570,16 @@ PostToolUse Edit,    nothing, for a change that went through
                        the change was not applied, and why
                      or additionalContext "created <file>."
 PostToolUse Grep     hookSpecificOutput.updatedToolOutput
-                       the result with .laconic/mirror/ cut from paths
+                       the result with .laconic/mirror/ and the copies'
+                       ending cut from paths
 PostToolUse Glob     hookSpecificOutput.updatedToolOutput
                        the result without .laconic/ entries, counts lowered
 PostToolUse Bash     hookSpecificOutput.updatedToolOutput
                        stdout without the lines that name .laconic/
+                     hookSpecificOutput.additionalContext
+                       the copy's line for each place the output names
+PostToolUseFailure   hookSpecificOutput.additionalContext
+            Bash       the same, for a command that failed
 ```
 
 A `Glob`, a `Grep` or a shell command that names `.laconic` itself is left
@@ -513,6 +592,15 @@ next. Earlier versions gave lines of the real file for a range, because
 line numbers from `Grep` were the real file's; now `Grep` reads the copies
 too and the numbers agree.
 
+The first `Read` of a file in a conversation comes with a line that says
+where its copy is, and that the copy counts as read. It is said once.
+Sent with every `Read`, as it was, it cost some 60 tokens each time, what
+six lines of code cost.
+`.laconic/told/` has a file for each conversation, and for each subagent
+in it, which has a context of its own; a line in it is a file that was
+named. The record goes when the conversation starts anew or is compacted,
+since the context that held the line may be gone, and after a week.
+
 **Grep.** The search is sent to the mirror if it can reach a source file:
 its path is one, or a folder with source files that pass its `glob` and
 `type`. The mirror holds no other files. For a search that could match
@@ -523,6 +611,14 @@ the lines. The result's paths are rewritten to the files' own, so what the
 agent sees names one tree. Line numbers are the copy's, and
 `Read` with that `offset` gives that line.
 
+A copy's name has an ending, so the filters of a search are rewritten for
+the mirror. Each pattern of `glob` is given a second time with the ending.
+`type` is dropped: ripgrep knows a type by the name's ending, and the
+mirror holds source files only. A pattern with a folder in it, `cmd/*.go`,
+is matched by ripgrep from the folder it was started in, not from the one
+it searches, and found nothing in the mirror. It gets `**/` in front, which
+finds it there, and may take in a folder of that name further down.
+
 **Bash.** `shell.go` takes the command line apart: quotes, `;`, `&&`,
 pipes, `$( )`, redirections, here-documents, `cd`. It refuses
 
@@ -532,8 +628,15 @@ pipes, `$( )`, redirections, here-documents, `cd`. It refuses
   name or by searching a folder; with `-l`, `-c` or `-q`, on other files,
   or reading a pipe, they pass;
 - `git diff`, `git show`, `git log -p`, `git blame` that cover mirrored
-  files; with `--stat`, `--name-only` and the like, or limited to other
-  files, they pass;
+  files, in a session without [git's filter](#gits-filter); with `--stat`,
+  `--name-only` and the like, or limited to other files, they pass. With
+  the filter they pass too, unless `--no-textconv`, `--binary` or
+  `--no-index` leaves it out;
+- `git show <commit>:<file>`, `git log -L`, `git stash show -p`, `git
+  annotate` and `git cat-file` on a mirrored file, which print the real
+  text with or without the filter;
+- with the filter, a diff of mirrored files that is sent to a file: it
+  would be of compact text, which applies to nothing;
 - `gofmt` without `-l` or `-w`, which prints the file;
 - `>`, `>>` and `tee` onto a mirrored file.
 
@@ -557,7 +660,7 @@ in version 2.1.358:
   text of the copy and is not in the original.
 - A `Read` whose path a hook rewrote counts as a read of the rewritten
   path. So after a redirected `Read` the copy is what the agent may edit,
-  and the note sent with each `Read` gives its path.
+  and the note sent with the first `Read` of a file gives its path.
 - Replacing what `Read` returned, with a `PostToolUse` hook, leaves the
   original as the file that was read. An `Edit` with the copy's text then
   fails, because that text is not in the original.
@@ -572,8 +675,8 @@ it to the copy if the copy holds that text exactly once, or anywhere with
 `replace_all`, and refuses it with the copy's path otherwise. An `Edit`
 whose text is in the copy only is turned down by Claude Code itself, with
 "String to replace not found", and no hook hears of it: neither
-`PreToolUse` nor `PostToolUseFailure` runs. That is why every `Read` says
-where the copy is.
+`PreToolUse` nor `PostToolUseFailure` runs. That is why the first `Read`
+of a file says where the copy is.
 
 A `Write` is checked for less, and one that names the real file is sent to
 the copy unseen. The merge then keeps the comments of the code that did
@@ -582,6 +685,97 @@ not change.
 The same check is why an edited copy is [kept as written](#sync): the
 second `Edit` of a file is checked against the copy on disk, and the agent
 writes it from the text of its first.
+
+An `Edit` that names the copy is synced for before it runs. The original
+may have changed since the agent read the copy: a formatter ran, a
+generator, the user's editor. Without the sync, the merge after the `Edit`
+finds both sides changed, keeps the original, and has the agent read the
+file and make its change again. Synced first, the copy is up to date:
+left as the agent wrote it if the other change was one of layout, as a
+formatter's is, and made anew from the original if code changed. The edit
+then lands beside the other change. If the text it replaces is no longer
+there, it fails with "String to replace not found", which is true. A
+`Write` of the copy is not synced for. It puts a whole file in place of the
+copy, from what the agent knew, and would take the other change out again
+unseen; left as it is, the merge turns it down and says so.
+
+### Git's filter
+
+A diff is how an agent looks over what it did. git prints the real text of
+a file, so `git diff` on source files was refused, and the agent read the
+copies of the files it had changed again: 3.5 times the tokens of the diff
+over forty commits of chi, and 20 times over forty of fzf, whose files are
+larger. Now git is told to show source files through `laconic textconv
+<file>`, which prints a file as `Minify` writes it. The diff is of compact
+text, the form the agent reads, and takes 0.73 and 0.85 times the tokens
+of the plain one.
+
+The filter is set for the shell commands of the session and for nothing
+else. Claude Code gives a `SessionStart` hook a file, `CLAUDE_ENV_FILE`,
+and runs what is in it before every shell command. The hook adds a block
+to it that sets, through `GIT_CONFIG_COUNT`, `GIT_CONFIG_KEY_<n>` and
+`GIT_CONFIG_VALUE_<n>`:
+
+```
+diff.laconic.textconv    '<the laconic binary>' textconv
+core.attributesFile      <repository>/.laconic/gitattributes
+```
+
+`.laconic/gitattributes` says `*.go diff=laconic`, from the patterns of the
+plugins that are `Patterned`. Nothing is written to the repository's
+config or the user's, and git in the user's own terminal shows what it
+always did. The block counts on from a `GIT_CONFIG_COUNT` that is set
+already, and is added once: a session starts again after a compaction,
+with the same file.
+
+Three things can stand in the way.
+
+- `core.attributesFile` names one file, and the user may have one. Theirs,
+  by that setting or at `~/.config/git/attributes`, is copied into
+  `.laconic/gitattributes` in front of laconic's lines.
+- What a repository's own `.gitattributes` say goes before that file. So
+  `git check-attr diff` is asked about every mirrored file. A driver named
+  there, as in `*.go diff=golang`, is given the same `textconv`. A file
+  that comes out with no driver, by `-diff`, `binary` or a bare `diff`,
+  cannot be reached by a filter: then none is set.
+- A session may give the hook no `CLAUDE_ENV_FILE`. Then none is set
+  either.
+
+`.laconic/gitfilter` says that the filter is on. The shell guard reads it,
+and lets `git diff`, `git show`, `git log -p` and `git blame` through:
+those git shows through a `textconv`, as tried with git 2.43. `git show
+<commit>:<file>`, `git stash show -p` and `git log -L` it does not, and
+they stay refused. Without the filter the agent is told to use `git diff
+--stat` and `Read`, as before.
+
+A diff of compact text applies to no file. One that is sent to a file,
+`git diff > change.patch`, is refused, with the ways to keep a change: a
+commit, a stash, `git format-patch`, which never uses a filter.
+
+### Lines of the real file
+
+A compiler, a test and a stack trace name a place by the line of the real
+file: `mux.go:203`. The agent has the copy, where that code is on another
+line, and had to search for it by a name: one more call for every place.
+
+What a shell command printed is looked through for `path:line`. A path
+counts if it is a mirrored file: written in full, from the folder the
+command ran in, from the repository's root, or by the end of its path
+when one file ends so, which is how `go test` names a file. The plugin's
+`Lines` then finds the line in the copy as it is at that moment, minified
+or as the agent left it: the first token on that line of the original, or
+after it, is looked up in the copy. The agent gets one line with the
+output:
+
+```
+laconic: in the compact copies mux.go:203 is line 76, tree.go:41 is line 12.
+```
+
+It names the first ten places. For a command that passed, the
+`PostToolUse` hook adds it. For one that failed, which is the build or the
+test run with something to look at, `PostToolUseFailure` does: that hook
+cannot change what the command printed, but it can add to it. The mirror
+is synced first, since the command may have changed the files it names.
 
 ### Other points
 
@@ -596,10 +790,11 @@ writes it from the text of its first.
   the copy served is never older than the original. A call on any other
   file does not sync, and neither does a shell command: they cost a
   process start, a `git rev-parse` and, for `Bash`, a read of `state.json`
-  when the command runs a program the guard knows.
+  when the command runs a program the guard knows. After a shell command
+  there is a sync only if its output names a line of a source file.
 - Output of a shell command that fails cannot be changed: Claude Code runs
-  `PostToolUseFailure` for it, which has no say over the output. Mirror
-  paths that a failing `gofmt -l .` lists stay in.
+  `PostToolUseFailure` for it, which can add a note and no more. Lines
+  that name `.laconic/` stay in such output.
 - A file written at a copy's path that has no original becomes one, through
   `Adopt`.
 - An edit that `Sync` rejects is reported with `decision: block`, which
@@ -619,22 +814,30 @@ writes it from the text of its first.
 - `plugin`: the table format, with and without names, and damaged tables.
 - `plugins/golang`: exact minified output for spacing, directives, cgo and
   unformatted input; a build of the minified copy of a cgo file in each
-  layout the cgo tool reads a preamble from; long lines broken; merge cases
-  (change, insert, delete with and without comments, added comments,
-  comments of a kept copy, unformatted originals); the table for an edited
-  copy; short names (what is
-  chosen, what is kept from an earlier table, edits through short forms,
-  rejected edits); and a run over every Go file under `GOROOT/src`, with and
-  without short names, checking exact restore, an unchanged syntax tree, an
-  identity merge, and that a copy made again with its own table is the same.
+  layout the cgo tool reads a preamble from; where a copy's lines break;
+  merge cases (change, insert, delete with and without comments, added
+  comments, comments of a kept copy, unformatted originals); the table for
+  an edited copy; the line of a copy for a line of its file; short names
+  (what is chosen, what is kept from an earlier table, edits through short
+  forms, rejected edits); and a run over every Go file under `GOROOT/src`,
+  with and without short names, checking exact restore, an unchanged
+  syntax tree, an identity merge, and that a copy made again with its own
+  table is the same.
 - `internal/mirror`: sync in every row of the table above, lost tables,
   deletions, and the same with short names on; copies kept as edited, and
   made compact again; a rebuild after the format or the settings changed;
-  the lock.
+  a `gofmt -w` over the whole tree, which must leave the copies alone; a
+  mirror whose copies are named the old way; the lock.
 - `internal/hook`: each event with input as Claude Code sends it, in a
   temporary git repository: reads whole, in part and of large files,
   edits and writes by either path, searches by path, glob and type, and
-  some sixty shell commands that must be refused or let through.
+  about a hundred shell commands that must be refused or let through,
+  with git's filter and without. A conversation that is resumed or
+  compacted keeps its copies; an `Edit` of a copy whose original changed
+  lands; the copy is named once to an agent, and again to a subagent.
+  Git's filter is set up and read back by git itself, beside settings and
+  attributes that were there before. The output of a build and of a test
+  comes with the copy's lines.
 - `e2e`: builds the binary and runs it on a copy of this repository. It
   checks that every one of our files is mirrored without comments, that the
   minified copy builds, vets and passes its own unit tests in place of the
@@ -642,7 +845,10 @@ writes it from the text of its first.
   mirror smaller and carry an edit back under the real name. It also runs
   the hook command, checks that the plugin's files agree with each other,
   and runs the fetcher script against a release folder on disk, with a
-  right and a wrong checksum.
+  right and a wrong checksum. And it starts a session with a file for its
+  environment and has git, in a shell that ran that file, print a change:
+  the diff must be of compact text, from a binary at a path with a space
+  and a quote in it.
 
 Not in the test suite: an agent. The plugin was run by hand in headless
 Claude Code sessions; README.md says on what.
@@ -658,7 +864,11 @@ mirrors it and builds Go from the mirror copies, every command included.
 - **The agent integration is lightly tried.** Three models, one small
   project and one real one, one version of Claude Code. It leans on hook
   behaviour that is observed, not documented: when `Edit` checks its
-  input, and that a redirected `Read` counts for the copy.
+  input, and that a redirected `Read` counts for the copy. Version 0.3.0
+  leans on three more things, which are documented and were not seen in a
+  session: that the shell commands of a session run what `CLAUDE_ENV_FILE`
+  holds, that `SessionStart` says how the session came about (`source`),
+  and that `PostToolUseFailure` can add to what the agent is shown.
 - **The shell guard sees the plain cases only.** A command that names a
   program and a source file is refused; a script that opens the file, a
   name held in a variable, `xargs`, or a copy read under another name is
@@ -668,30 +878,41 @@ mirrors it and builds Go from the mirror copies, every command included.
   it changes the code under it. A comment it writes above a declaration
   goes in above the one already there. Its own comments it sees, for the
   rest of the session, and can reword or remove.
-- **Compilers and tests give lines of the real file.** The agent has the
-  copy, where those numbers point elsewhere; it has to find the place by a
-  name, with `Grep`. Output of a failed command cannot be rewritten by a
-  hook, so the numbers are left as they are.
-- **Reviewing a change costs a second look.** `git diff` on source files
-  is refused, since it prints the real text; `git diff --stat` and a
-  `Read` of the copy take its place.
+- **Compilers and tests give lines of the real file.** The numbers in
+  the output are left as they are, and a note gives the copy's line for
+  the first ten places. For a place past those, or in output that the
+  agent reads from a file, it has to find the code by a name, with `Grep`.
+- **A diff is of compact text only where git's filter could be set.** That
+  takes the session's environment file, and source files that git shows by
+  a driver. Elsewhere `git diff` on source files is refused, since it
+  prints the real text; `git diff --stat` and a `Read` of the copy take its
+  place. `git stash show -p` and `git show <commit>:<file>` are refused
+  everywhere.
+- **A diff of compact text is no patch.** Sent to a file it is refused,
+  but one that is piped into `git apply` or `tee` is not seen, and fails
+  where it is applied.
+- **The filter is the session's, not the agent's alone.** Every shell
+  command of the session gets it, so a script the agent runs that calls
+  `git diff` sees compact text too.
 - **A search of every file takes two calls** when other files than source
   match: the first gives the source lines and names the other files.
 - **The copy's path shows.** Prompts, diffs and the agent's own messages
-  name `.laconic/mirror/...`, and permission rules written for source paths
-  do not apply to it.
+  name `.laconic/mirror/....lc`, and permission rules written for source
+  paths do not apply to it.
 - **The fetcher needs a release.** The plugin's script downloads the version
   named in `claude/.claude-plugin/plugin.json`; a version whose tag is not
   pushed and built gives it nothing to fetch and `go install` nothing to
   build.
-- **Token savings as Claude counts them are measured for reading only.**
-  Sessions that read files of Go's tree whole used 33% to 34% fewer tokens
-  through the plugin, on three models; the figures for the whole tree in
+- **Token savings as Claude counts them are measured for reading only,
+  and for earlier copies.** Sessions that read files of Go's tree whole
+  used 33% to 34% fewer tokens through the plugin, on three models, with
+  the copies of versions 0.1 and 0.2; the figures for the whole tree in
   `bench/README.md` are carried over from 31 files by two ratios. What a
   whole task saves was not measured: in the sessions on fzf a task done by
-  ranges and `Grep` cost the same with and without the plugin. The three
-  projects in `bench/` are counted with an OpenAI tokenizer; on Go's tree
-  that tokenizer put the saving twelve points above what Claude counted.
+  ranges and `Grep` cost the same with and without the plugin. Everything
+  counted for the copies of version 0.3.0, and all of `bench/calls.py`, is
+  by an OpenAI tokenizer; on Go's tree that tokenizer put the saving
+  twelve points above what Claude counted.
 - **Each hook call looks at the whole tree** for files that changed. That
   is 0.02 s in a project of a hundred files and 0.5 s in Go's 11,516,
   on every `Read`, `Edit`, `Write` and `Grep` of source files.
@@ -700,11 +921,17 @@ mirrors it and builds Go from the mirror copies, every command included.
   with `doc.go`, or a test that checks its own line numbers, behaves
   differently built from mirror copies. In use nothing is built from them:
   it matters to the checks that put the mirror in place of the originals.
-- **A line can still be long.** Lines are broken at about 160 bytes where
-  a statement ends or after a comma. A long string, or a long expression
-  with neither, stays on one line.
+- **A line can still be long.** A statement has a line, and a list of
+  values is broken after a comma at about 160 bytes. A long string, or a
+  long expression with no comma, stays on one line.
+- **Small files gain nothing.** The copy of a file of a few lines, with
+  the line that names it, is no smaller than the file: 15 of chi's 91
+  files and 13 of fzf's 92 cost as much or more to read. Serving those as
+  they are was left out: a search would still show them by the lines of
+  their copies.
 - **A kept copy is less compact.** Text an agent typed stays in the copy
-  as typed, with its spacing and comments, until the next session starts.
+  as typed, with its spacing and comments, until the next conversation
+  starts.
 - **Short names give up a check.** A name is short only in the file that
   declares it, so such copies do not compile, and the test that builds and
   runs the mirror in place of the originals covers copies without them.

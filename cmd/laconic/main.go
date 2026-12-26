@@ -21,7 +21,8 @@ const usage = `usage: laconic [-C dir] <command>
   status   show what is mirrored and how much smaller it is
   verify   check that every mirror copy restores to its original
   hook     answer a Claude Code hook event read from standard input:
-           hook session-start | pre-tool-use | post-tool-use
+           hook session-start | pre-tool-use | post-tool-use |
+           post-tool-use-failure
   textconv <file>
            print a file in compact form; the hooks make this git's filter
            for the shell commands of a session

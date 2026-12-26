@@ -21,18 +21,23 @@ func (s *Server) Start(ctx context.Context) error {
 
 ```go
 // mirror copy
-func(s*Server)Start(ctx context.Context)error{if err:=s.init(ctx);err!=nil{return fmt.Errorf("init: %w",err)};return nil}
+func(s*Server)Start(ctx context.Context)error{
+if err:=s.init(ctx);err!=nil{
+return fmt.Errorf("init: %w",err)}
+return nil}
 ```
 
 What the mirror copy leaves out:
 
-- indentation, and every space and line break the Go scanner does not need;
+- indentation, blank lines, and every space the Go scanner does not need;
 - comments.
 
-Each top-level declaration still starts a line of its own, and a long one
-goes on over lines of about 160 bytes, broken where a statement ends or
-after a comma. A line break there costs the same as the `;` it stands for,
-and it keeps a copy readable in parts and searchable by line.
+A statement has a line of its own, and the body of a block starts a new
+line where it did in the source. So a search shows the statement it found,
+not a function around it, and a part of a file can be read by its lines.
+The line break that ends a statement costs the same as the `;` it stands
+for. A long list of values is also broken after a comma, at about 160
+bytes.
 
 What it keeps: all code, string literals untouched, and compiler directives
 (`//go:build`, `//go:embed`, `//go:generate`, `//line`, `//export`, the cgo
@@ -57,51 +62,80 @@ Working today:
 
 Measured so far:
 
-- **Tokens**, as Claude counts them in a session: reading 31 files of Go's
-  own source tree whole took 30.2% fewer through the plugin (143,857 to
-  100,449), what the plugin itself says included. Another sample of 31
-  files gave 33.8%, and six of those 33% to 34% on Haiku 5.5, Sonnet 5.6
-  and Fable 5.2 alike. Part of it is line numbers: `Read` puts one in
-  front of every line, and a copy has a fifth of the lines.
-- **Across that tree**, carried over from the 31 files, reading every file
-  once would take about 27% fewer tokens.
-  [bench/README.md](bench/README.md#tokens) has the counts and what they
-  come to in money.
+- **What a call returns**, in `o200k_base` tokens, with the text as `Read`,
+  `Grep` and git give it, on [chi](https://github.com/go-chi/chi) (91 Go
+  files at commit `7a71d40`) and [fzf](https://github.com/junegunn/fzf)
+  (92, at `1ae21f2`):
+
+  | | chi | fzf |
+  | --- | --- | --- |
+  | `Read` of every file, whole | 33.3% fewer | 32.8% fewer |
+  | `Grep` for a name the project declares, the lines that match | 22% fewer | 12% fewer |
+  | `git show` of 40 commits | 27% fewer | 15% fewer |
+  | The longer files read 50 lines at a time: calls | 93 for 171 | 355 for 611 |
+  | Tokens a call of those returns | 1.19 times | 1.13 times |
+
+  A copy has about half the lines of its file, so half the calls read it,
+  and each returns a little more. `python3 bench/calls.py` counts these;
+  [bench/README.md](bench/README.md#what-a-call-returns) has the numbers,
+  and the same calls on the copies of version 0.2.0, which packed lines to
+  160 bytes. There a search cost 1.9 times a search of the real files, a
+  call for 50 lines returned 3.4 times as much, and `git show` was
+  refused: to look over a change the agent read the changed copies again,
+  which is 3.5 times the diff on chi and 20 times on fzf.
+- **Tokens as Claude counts them**, in sessions that read files whole
+  through versions 0.1 and 0.2: 31 files of Go's own source tree took
+  30.2% fewer through the plugin (143,857 to 100,449), what the plugin
+  itself says included. Another sample of 31 files gave 33.8%, and six of
+  those 33% to 34% on Haiku 5.5, Sonnet 5.6 and Fable 5.2 alike. Carried
+  over to that whole tree, reading every file once would take about 27%
+  fewer tokens. [bench/README.md](bench/README.md#tokens) has the counts
+  and what they come to in money. The copies of those versions had well
+  under half the lines today's have, and `Read` puts a number in front of
+  every line: by `o200k_base` a whole read saves four to six points less
+  now (37.1% then, 33.3% now on chi). Claude has not counted today's
+  copies.
 - **Tokens without line numbers**, as Claude Opus 5.6 counts the text of
   nine files of this repository: 22.5% fewer (25,135 to 19,481), and 24.2%
   with short names on. These were counted when copies still joined
   declarations with `;`.
-- **Bytes**: 39.8% fewer across the standard library of Go 1.27.5 (8,095
-  files, every one restored exactly), and 44.9% with short names on.
-- **Three outside projects** (gin, caddy, fzf; 632 files): 28% to 39% fewer
-  bytes and, as OpenAI's `o200k_base` counts them, 26% to 36% fewer tokens.
-  Every file restored exactly, and each project builds and passes `go vet`
-  from its mirror. See [bench/README.md](bench/README.md).
+- **Bytes**: 39.4% fewer across the standard library of Go 1.27.5 (8,095
+  files, every one restored exactly), and 44.6% with short names on.
+- **Three outside projects** (gin, caddy, fzf; 632 files): 28% to 38% fewer
+  bytes and, as OpenAI's `o200k_base` counts the text, 27% to 36% fewer
+  tokens. Every file restored exactly. With the copies of version 0.2.0
+  each project also built and passed `go vet` from its mirror; that needs
+  the projects' modules and was not run again. See
+  [bench/README.md](bench/README.md).
 - **Go builds from its mirror.** With the copy in place of every Go file
   under `src/` of Go 1.27.5, `make.bash` builds the compiler, the runtime,
-  the standard library and all 21 commands, `go vet std cmd` finds nothing,
-  and the standard library builds for all 47 platforms. Of 380 packages
-  with tests 355 pass; the 25 that fail read source files as
-  data or compare line numbers, and pass on the untouched tree. See
+  the standard library and all 21 commands, and `go vet std cmd` finds
+  nothing. With the copies of version 0.2.0 the standard library also
+  built for all 47 platforms, and of 380 packages with tests 355 passed;
+  the 25 that failed read source files as data or compare line numbers,
+  and pass on the untouched tree. Those two runs were not repeated. See
   [bench/README.md](bench/README.md#gos-own-tree).
 
-- **A working session on small files comes out even.** Ten messages that
-  add a feature to [chi](https://github.com/go-chi/chi) (93 Go files; the
-  two it works in are 17 and 22 KB), on Sonnet 5.6, cost $0.98, $1.06 and
-  $1.18 without the plugin and $1.01 with it. Without it the agent read
-  200 lines at a time, 39,000 to 49,000 characters in all; with it, it
-  read the copies whole, 27,000. Reading is a small part of such a
-  session: most of the cost is what the agent writes, and the context it
-  carries from step to step. One session does not show a saving. The
-  session before it cost $1.27, because the agent read each file a second
-  time by the copy's path before editing; each `Read` now says that is
-  not needed.
+- **A working session on small files came out even with version 0.2.0.**
+  Ten messages that add a feature to chi (93 Go files; the two it works
+  in are 17 and 22 KB), on Sonnet 5.6, cost $0.98, $1.06 and $1.18
+  without the plugin and $1.01 with it. Without it the agent read 200
+  lines at a time, 39,000 to 49,000 characters in all; with it, it read
+  the copies whole, 27,000. Reading is a small part of such a session:
+  most of the cost is what the agent writes, and the context it carries
+  from step to step. One session does not show a saving. The session
+  before it cost $1.27, because the agent read each file a second time by
+  the copy's path before editing; a `Read` now says that is not needed.
+  Where that version lost is in the first item above: a search, a read of
+  a part, a look at its own change. Version 0.3.0 is made for those, and
+  no session has been run with it yet.
 
 Two things to know before relying on it:
 
 - The agent does not see comments, so it loses whatever they explain.
-- Line numbers in a mirror copy mean nothing; compiler and test output
-  refers to lines of the original.
+- Line numbers in a mirror copy are its own. Compiler and test output
+  names lines of the original, and the plugin adds the copy's line for the
+  places such output names.
 
 ## Use with Claude Code
 
@@ -148,8 +182,8 @@ claude plugin list        # shows laconic@laconic, enabled
 ls .laconic               # in the repository, after the first session
 ```
 
-Then ask Claude to read a Go file: what it gets has no comments and
-several statements to a line.
+Then ask Claude to read a Go file: what it gets has no comments and no
+indentation.
 
 ### What happens in a session
 
@@ -163,26 +197,35 @@ changes that. laconic alone reads and writes the real files.
   `limit`, and whatever its size. Line numbers are the copy's.
 - **`Grep`** searches the compact copies and shows the files under their
   own paths, with the copy's line numbers, so a line it finds can be read
-  with `Read` at that number. Files of other kinds are not in the mirror:
-  if some of them match too, a note names them.
+  with `Read` at that number. A `glob` or `type` that picks Go files picks
+  their copies. Files of other kinds are not in the mirror: if some of
+  them match too, a note names them.
 - **To change a file** the agent edits or writes the compact copy,
-  `.laconic/mirror/<same path>`; each `Read` says where that is, and that
-  the copy counts as read. The
+  `.laconic/mirror/<same path>.lc`. The first `Read` of a file in a
+  conversation says where that is, and that the copy counts as read. The
   change is merged into the real file at once, which keeps its comments
   and layout. A change that cannot be merged is undone and the agent is
   told why. An `Edit` or `Write` that names the real file is sent to the
   copy, or refused with the copy's path.
-- **The copy stays as the agent left it** for the rest of the session, so
-  it can go on editing the text it wrote, comments included: rewording or
-  removing a comment of its own changes the real file the same way. The
-  next session starts from compact copies again.
+- **The copy stays as the agent left it** for the rest of the
+  conversation, so it can go on editing the text it wrote, comments
+  included: rewording or removing a comment of its own changes the real
+  file the same way. That holds when the conversation is resumed, and
+  after it is compacted. A new conversation starts from compact copies
+  again.
 - **New files** are written at their normal path, and their copy is the
-  file as written until the session ends.
-- **Shell commands that would print or overwrite a Go file** are refused,
-  with a pointer to `Read`, `Grep` or `Edit`: `cat`, `head`, `sed`, `awk`,
-  `grep`, `git diff`, `git show`, `git blame`, `>` and `tee`. Building,
-  testing, `gofmt -l`, `gofmt -w`, `git status`, `git diff --stat` and
-  the rest run as they are.
+  file as written until a new conversation starts.
+- **`git diff`, `git show`, `git log -p` and `git blame`** print Go files
+  in compact form, so the agent looks over a change as a diff of the text
+  it reads and writes. This holds for the shell commands of the session
+  only: laconic is set as git's `textconv` filter in their environment,
+  and nothing is written to the repository's git settings or to yours.
+- **Other shell commands that would print or overwrite a Go file** are
+  refused, with a pointer to `Read`, `Grep` or `Edit`: `cat`, `head`,
+  `sed`, `awk`, `grep`, `>` and `tee`. Building, testing, `gofmt -l`,
+  `gofmt -w`, `git status` and the rest run as they are.
+- **Compiler and test output** names lines of the real file. A note with
+  the output gives the copy's line for each place it names, up to ten.
 - **`Glob`** and shell output leave `.laconic/` out.
 
 All it writes in a repository is `.laconic/`, which ignores itself in git
@@ -280,12 +323,22 @@ LACONIC_BIN=/tmp/laconic claude --plugin-dir ./claude
   the code below. Comments it writes itself are kept, next to the ones
   already there.
 - **Line numbers in compiler and test output are the real file's.** The
-  agent has the copy, so it finds the place by name with `Grep`.
+  agent has the copy. For the first ten places a command names, a note
+  gives the copy's line; past those it finds the place by name with
+  `Grep`.
 - **The shell fence has gaps.** A plain `cat file.go` is refused. A script
   that opens the file, a name in a variable, `xargs`, or a copy read under
   another name is not: no hook can change what a program reads.
-- **`git diff` is refused for the agent,** since it prints the real text.
-  It reviews its work with `git diff --stat` and by reading the copy.
+- **The agent's `git diff` is of compact text,** and yours is not: the
+  filter is set through the file Claude Code gives a session for its
+  environment (`CLAUDE_ENV_FILE`). Without that file, or in a repository
+  whose `.gitattributes` take Go files out of diffs (`-diff`, `binary`),
+  the filter is left off and `git diff` on Go files is refused as it was:
+  the agent then has `git diff --stat` and a `Read` of the copy. `git
+  stash show -p`, `git show <commit>:<file>` and `git log -L` print the
+  real text whatever the filter, and stay refused. So does a diff that is
+  sent to a file, `git diff > fix.patch`: compact text does not apply as
+  a patch. `git format-patch` writes real ones, as always.
 - **How far it has been tried:** Claude Code 2.1.358 with Haiku 4.5,
   Haiku 5.5 and Fable 5.2, on a three-function project and on
   [fzf](https://github.com/junegunn/fzf) (92 Go files, 1 MB), with the
@@ -312,7 +365,12 @@ LACONIC_BIN=/tmp/laconic claude --plugin-dir ./claude
   found a crash in the plugin, which is fixed and has a test; the two
   after it ran without a failed hook, and all three ended with chi
   building, its tests and a held-back set passing, and the mirror
-  verifying. Not tried: sessions that compact, short names, macOS.
+  verifying. Version 0.3.0 has not been run in a session. What it changes
+  (a statement to a line, copies named `.lc`, git's filter, the copy's
+  lines for command output, copies kept over a resume and a compaction)
+  was tried by sending its hooks the events Claude Code documents, and
+  git, gofmt and ripgrep were run for real on what the hooks set up. Not
+  tried: sessions that compact or resume, short names, macOS.
 - **On a very large repository each call waits.** Every hook call looks
   at all files for changes, and a `Read`, `Edit`, `Write`, `Grep` or shell
   command makes one or two: 0.5 s each in Go's own tree, 0.02 s in fzf.
@@ -346,6 +404,7 @@ laconic status    # what is mirrored, what is not and why, bytes saved
 laconic sync      # after files changed on either side
 laconic verify    # exit 1 if any pair is out of step
 laconic hook <event>   # answer a Claude Code hook; the plugin runs this
+laconic textconv <file>   # print a file in compact form; git's filter in a session
 ```
 
 `init` creates two things:
@@ -409,8 +468,17 @@ A copy then writes the names its file declares in a shorter form, the most
 used ones shortest, and says on its first line what each one stands for:
 
 ```go
-//laconic:names A=Repo H=MirrorPath I=MapPath J=Entry M=Status N=Mirrored R=MirrorHash a=err c=rel f=table h=edited n=hash o=current ...
-func(r*A)copyState(c string,e*J)(h,f[]byte,o bool){if e.M!=N{return nil,nil,true};min,a:=os.ReadFile(r.H(c));o=a==nil&&n(min)==e.R;if a==nil&&!o{h=min};if t,a:=os.ReadFile(r.I(c));a==nil&&n(t)==e.MapHash{f=t};return h,f,o&&f!=nil}
+//laconic:names A=Repo E=MirrorPath H=Status I=Entry J=Mirrored K=MapPath Q=MirrorHash U=MapHash a=err c=rel h=table o=edited q=hash x=current ...
+func(r*A)copyState(c string,e*I)(o,h[]byte,x bool){
+if e.H!=J{
+return nil,nil,true}
+min,a:=os.ReadFile(r.E(c))
+x=a==nil&&q(min)==e.Q
+if a==nil&&!x{
+o=min}
+if t,a:=os.ReadFile(r.K(c));a==nil&&q(t)==e.U{
+h=t}
+return o,h,x&&h!=nil}
 ```
 
 What gets a short form:
@@ -420,8 +488,8 @@ What gets a short form:
   libraries stay as written (`os.ReadFile` above), and so do built-ins, the
   package name and import names.
 - Only names used often enough. The bytes a short form saves must be twice
-  what its entry on the first line costs, which is why `MapHash` above is
-  still spelled out.
+  what its entry on the first line costs, which is why `copyState` above
+  is still spelled out.
 - Exported names get a capital letter, the others a small one.
 
 A short form keeps its meaning in a file until the next `laconic init`. When
@@ -460,6 +528,7 @@ go test ./e2e          # builds the binary and runs it on this repo's own code,
                        # and checks the Claude Code plugin's files and script
 claude plugin validate claude   # the plugin manifest and hooks
 python3 bench/bench.py # runs it on gin, caddy and fzf; see bench/README.md
+python3 bench/calls.py # counts what an agent's calls return, on chi and fzf
 bench/gotree.sh        # builds Go itself from its mirror copies; see bench/README.md
 ```
 
@@ -493,7 +562,7 @@ things that must agree: `version` in `claude/.claude-plugin/plugin.json`,
    `laconic_<os>_<arch>` for Linux and macOS on amd64 and arm64, and
    publishes nothing.
 3. Publish. On GitHub: Actions, `release`, Run workflow, on `main`. Or
-   push the tag: `git tag v0.2.0 && git push origin v0.2.0`. Either way
+   push the tag: `git tag v0.3.0 && git push origin v0.3.0`. Either way
    the same build is published with `checksums.txt` as the GitHub release
    `v<version>`, and the tag is made if it is not there. A version that is
    released already is refused.
