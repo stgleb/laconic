@@ -14,6 +14,7 @@
 package hook
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -154,19 +155,22 @@ func sessionStart(root string, ev event) (any, error) {
 		// compacted may have lost what it was told.
 		forget(root, ev.Session)
 	}
-	shell := "Shell commands that would print or overwrite a source file (cat, sed, grep, git diff) are refused: " +
-		"use Read, Grep and Edit, and `git diff --stat` to see what changed."
+	// Every session pays for this note, so it says each thing once. What
+	// it says of outlines and of matches numbered first..last is what
+	// keeps an agent from reading whole files and windows of 200 lines.
+	shell := "cat, sed, grep and git diff on source files are refused: use Read, Grep and `git diff --stat`."
 	if gitFilter(root, r, ev.Session) {
-		shell = "Shell commands that would print or overwrite a source file (cat, sed, grep) are refused: " +
-			"use Read, Grep and Edit. `git diff`, `git show`, `git log -p` and `git blame` show the compact form, " +
-			"so a change to a comment does not show there."
+		shell = "cat, sed and grep on source files are refused: use Read and Grep. " +
+			"`git diff`, `git show`, `git log -p` and `git blame` show the compact form, so a change to a comment does not show there."
 	}
-	return specific("SessionStart", map[string]any{"additionalContext": "laconic: source files of this repository are served in compact form: " +
-		"no comments or indentation, one statement to a line. Read and Grep show that form, and their line numbers are its own. " +
-		"To change a file, Edit or Write its compact copy, " + mirrorDir(root) + "/<same relative path>" + mirror.CopyExt + ": " +
-		"the change reaches the real file at once, which keeps its comments and layout. " +
+	return specific("SessionStart", map[string]any{"additionalContext": "laconic: source files are served compact: " +
+		"no comments or indentation, one statement to a line, with the compact file's line numbers. " +
+		"A long file opens as an outline, and a search match that begins a declaration is numbered first..last: " +
+		"Read just those lines, with offset and limit. " +
+		"To change a file, Edit or Write its copy, " + mirrorDir(root) + "/<same relative path>" + mirror.CopyExt + ": " +
+		"the real file changes at once and keeps its comments. " +
 		"Create a new file at its normal path. " +
-		"Line numbers in compiler and test output are the real file's; a note with the output gives the copy's. " +
+		"Compiler and test output names the real file's lines; a note gives the copy's. " +
 		shell}), nil
 }
 
@@ -273,7 +277,7 @@ func file(root string, ev event) (any, error) {
 		}
 		note := ""
 		if !told(root, ev, rel) {
-			note = "laconic: compact copy of " + rel + ". To change it, Edit " + copy + ", with no other Read first."
+			note = "laconic: to change it, Edit " + copy + ", with no other Read first."
 		}
 		return redirect(input, note), nil
 	case "Edit":
@@ -347,13 +351,16 @@ func postToolUse(root string, ev event) (any, error) {
 	return nil, nil
 }
 
-// edited carries an Edit or a Write into the original, or tells the agent
-// that it could not be. A change that went through needs no word.
+// edited carries an Edit or a Write into the original, and tells the agent
+// in a few words that it is there, or that it could not be carried. An
+// agent that was told nothing ran git diff to see for itself.
 func edited(root string, ev event) (any, error) {
 	rel, copy := target(root, ev)
 	if rel == "" && copy == "" {
 		return nil, nil
 	}
+	orig := filepath.Join(root, filepath.FromSlash(rel+copy))
+	before, _ := os.ReadFile(orig)
 	var written []string
 	if ev.Tool == "Write" && rel != "" {
 		written = append(written, rel)
@@ -370,6 +377,9 @@ func edited(root string, ev event) (any, error) {
 	}
 	if adopted {
 		return specific("PostToolUse", map[string]any{"additionalContext": "laconic: created " + name + "."}), nil
+	}
+	if after, err := os.ReadFile(orig); err == nil && !bytes.Equal(before, after) {
+		return specific("PostToolUse", map[string]any{"additionalContext": "laconic: " + name + " is updated."}), nil
 	}
 	return nil, nil
 }
