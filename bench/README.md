@@ -166,10 +166,11 @@ It needs go, git, ripgrep, node and npm, and network access to GitHub and
 npm. Clones and `calls.json` go under `laconic-calls` in the system temp
 folder, or the folder given with `-w`.
 
-Run on 2026-12-26, with a build of the commit tagged `v0.2.0` and with
-version 0.3.0. Tokens are `o200k_base`, of the text as the tools give it:
-a number and a tab in front of every line of a `Read`, ripgrep's
-`path:line:` in front of a match. A line of a `Read` is counted whole,
+Run on 2026-12-26, with a build of the commit tagged `v0.2.0`, with
+version 0.3.0 and with version 0.4.0. Tokens are `o200k_base`, of the text
+as the tools give it: a number and a tab in front of every line of a
+`Read`, ripgrep's `path:line:` in front of a match, or what the plugin
+makes of that. A line of a `Read` is counted whole,
 however long. `Read` used to cut a line at 2,000 characters; today it gives
 one of 4,900 whole, and no longer says that it cuts any. The script went on
 cutting them until [goldmark](https://github.com/yuin/goldmark) showed it:
@@ -180,31 +181,33 @@ no such line and fzf has one.
 
 chi, 91 Go files:
 
-| | As it is | Version 0.2.0 | Version 0.3.0 |
-| --- | --- | --- | --- |
-| Lines of the files, and of their copies | 13,980 | 2,264 | 7,136 |
-| `Read` of every file, whole | 140,196 | 88,160 | 93,468 |
-| The 12 files of 300 lines and more, 20 lines a call | 417 calls of 210 | 65 of 873 | 220 of 258 |
-| The same, 50 lines a call | 171 of 513 | 31 of 1,763 | 93 of 610 |
-| The same, 200 lines a call | 46 of 1,908 | 13 of 4,116 | 29 of 1,959 |
-| `Grep` for 244 names, the lines that match | 77,845 | 145,856 | 60,403 |
-| The same, with two lines around each | 193,536 | 360,619 | 164,415 |
-| `git show` of 40 commits | 64,565 | refused | 46,879 |
-| A `Read` of each changed file's copy in its place | | | 228,783 |
+| | As it is | Version 0.2.0 | Version 0.3.0 | Version 0.4.0 |
+| --- | --- | --- | --- | --- |
+| Lines of the files, and of their copies | 13,980 | 2,264 | 7,136 | 7,136 |
+| `Read` of every file, whole | 140,196 | 88,160 | 93,468 | 92,505 |
+| The 4 files that open as an outline: all of each, and the outline | 52,511 | | | 2,900 |
+| The 12 files of 300 lines and more, 20 lines a call | 417 calls of 210 | 65 of 873 | 220 of 258 | 220 of 257 |
+| The same, 50 lines a call | 171 of 513 | 31 of 1,763 | 93 of 610 | 93 of 609 |
+| The same, 200 lines a call | 46 of 1,908 | 13 of 4,116 | 29 of 1,959 | 29 of 1,956 |
+| `Grep` for 244 names, the lines that match | 77,845 | 145,856 | 60,403 | 50,614 |
+| The same, with two lines around each | 193,536 | 360,619 | 164,415 | 120,585 |
+| `git show` of 40 commits | 64,565 | refused | 46,879 | 46,879 |
+| A `Read` of each changed file's copy in its place | | | 228,783 | 228,783 |
 
 fzf, 92 Go files:
 
-| | As it is | Version 0.2.0 | Version 0.3.0 |
-| --- | --- | --- | --- |
-| Lines of the files, and of their copies | 36,534 | 5,936 | 20,829 |
-| `Read` of every file, whole | 391,405 | 240,462 | 263,047 |
-| The 26 files of 300 lines and more, 20 lines a call | 1,516 calls of 213 | 245 of 844 | 867 of 244 |
-| The same, 50 lines a call | 611 of 529 | 109 of 1,818 | 355 of 598 |
-| The same, 200 lines a call | 161 of 2,010 | 39 of 4,967 | 99 of 2,145 |
-| `Grep` for 300 names, the lines that match | 86,475 | 167,547 | 76,431 |
-| The same, with two lines around each | 230,043 | 514,551 | 222,814 |
-| `git show` of 40 commits | 118,456 | refused | 101,231 |
-| A `Read` of each changed file's copy in its place | | | 2,357,884 |
+| | As it is | Version 0.2.0 | Version 0.3.0 | Version 0.4.0 |
+| --- | --- | --- | --- | --- |
+| Lines of the files, and of their copies | 36,534 | 5,936 | 20,829 | 20,829 |
+| `Read` of every file, whole | 391,405 | 240,462 | 263,047 | 261,439 |
+| The 14 files that open as an outline: all of each, and the outline | 261,509 | | | 18,245 |
+| The 26 files of 300 lines and more, 20 lines a call | 1,516 calls of 213 | 245 of 844 | 867 of 244 | 867 of 244 |
+| The same, 50 lines a call | 611 of 529 | 109 of 1,818 | 355 of 598 | 355 of 597 |
+| The same, 200 lines a call | 161 of 2,010 | 39 of 4,967 | 99 of 2,145 | 99 of 2,143 |
+| `Grep` for 300 names, the lines that match | 86,475 | 167,547 | 76,431 | 62,772 |
+| The same, with two lines around each | 230,043 | 514,551 | 222,814 | 161,086 |
+| `git show` of 40 commits | 118,456 | refused | 101,231 | 101,231 |
+| A `Read` of each changed file's copy in its place | | | 2,357,884 | 2,357,884 |
 
 - **Whole reads.** Every Go file is read once, in one conversation. The
   count through the plugin has the line that names the copy in it, which
@@ -212,7 +215,16 @@ fzf, 92 Go files:
   where 0.2.0 saved 37.1% and 38.6%: the copies have three times the lines,
   and each has its number. For 15 of chi's files and 13 of fzf's the copy
   and its line cost as much as the file or more; they are files of a few
-  lines.
+  lines. Version 0.4.0 saves 34.0% and 33.2%: the line that names the
+  copy is shorter, and 11 and 12 files are left that cost as much or
+  more.
+- **Outlines.** In version 0.4.0 a file whose copy has more than 300 lines
+  opens, when it is read with no limit, as the list of what it declares:
+  2,900 tokens for the four such files of chi, which hold 52,511, and
+  18,245 for the fourteen of fzf, which hold 261,509. The whole of such a
+  file is counted in the row above as an agent then gets it, with a limit.
+  The outline is a seventeenth of the file; what an agent saves by it is
+  what it does not go on to read.
 - **Reads of a part.** The longer files are read from the first line to
   the last, so many lines a call; "417 calls of 210" is the number of
   calls and the tokens one returns. A copy has half the lines of its file,
@@ -230,7 +242,11 @@ fzf, 92 Go files:
   250 lines of a result counted. Version 0.3.0 returns 22% and 12% fewer
   tokens than a search of the real files, and 15% and 3% fewer with two
   lines around each match; a search costs more than on the real files for
-  11 of the 244 names and 25 of the 300. Version 0.2.0 returned 1.9 times
+  11 of the 244 names and 25 of the 300. Version 0.4.0 names a file once
+  for all its lines and numbers a declaration's first line with its last:
+  35% and 27% fewer tokens than a search of the real files, 38% and 30%
+  fewer with two lines around each match, and more than on the real files
+  for 7 and 13 of the names. Version 0.2.0 returned 1.9 times
   the tokens of the real files, and more for 219 and 289 of the names:
   every match brought a line of 160 bytes.
 - **Diffs.** The 40 latest commits that change Go files, each as `git show`
@@ -242,8 +258,116 @@ fzf, 92 Go files:
 
 What the script does not count: what the agent writes, the context a
 session carries from step to step, and the calls an agent saves or adds
-because of what it is shown. Only a session shows those, and none has been
-run with version 0.3.0.
+because of what it is shown. Only a session shows those:
+[Real sessions](#real-sessions) is next.
+
+## Real sessions
+
+By the counts above version 0.3 saved a third of what reading takes and
+some of what a search takes. In sessions it saved nothing. On 2026-12-26
+eight bugs were fixed by an agent four times over: without the plugin,
+with version 0.3.1, with a trial of what became version 0.4.0, and with
+0.4.0 as built.
+
+- **The bugs** are fixes that eight projects made between July and
+  December 2026, after the model was trained: the code as it was before
+  the fix, with the tests of the fix added. They fail until the bug is
+  fixed. The projects were not used for anything else here: jwt, xpath,
+  etree, env, jsonparser, anko, expr and mapstructure, of 6 to 206 Go
+  files.
+- **The agent** is Claude Sonnet 5.6, one session for a bug and a way of
+  working, with one prompt: the report of the bug, the test that fails,
+  and that it is done when the whole suite passes. It works through one
+  command that stands in for Claude Code's `Read`, `Grep`, `Glob`, `Edit`,
+  `Write` and `Bash` and prints what each would return. With the plugin
+  that command sends every call to `laconic hook` before and after it, as
+  Claude Code does, and applies what the hooks answer. It is not Claude
+  Code: its `Read` returns 28,000 characters at most, which cut three
+  reads of large files short.
+- **What is counted** is the context of the session at its end as the
+  model counts it, less the 48,739 tokens such a session holds before its
+  first call.
+
+| Fix | Without | 0.3.1 | Trial of 0.4.0 | 0.4.0 |
+| --- | --- | --- | --- | --- |
+| jwt: an audience claim of the wrong type | 8,186 | 10,176 | 9,643 | 8,798 |
+| xpath: a position after a predicate, on the descendant axis | 41,555 | 34,019 | 30,816 | 31,161 |
+| etree: removing a token that has no parent | 10,916 | 12,516 | 10,805 | 9,521 |
+| env: defaults for zero values only | 11,499 | 12,141 | 12,094 | 12,963 |
+| jsonparser: a delete inside an array that is not closed | 25,622 | 31,017 | 18,805 | 20,925 |
+| anko: three panics of the interpreter | 26,726 | 24,173 | 15,048 | 19,062 |
+| expr: `in` and the tags of a struct | 24,035 | 18,678 | 20,843 | 21,096 |
+| mapstructure: a slice of maps into a map that is cleared | 20,915 | 25,061 | 18,412 | 26,208 |
+| All eight | 169,454 | 167,781 | 136,466 | 149,734 |
+| Tool calls | 76 | 74 | 73 | 75 |
+| Lines the reads returned, as lines of the real files | 5,100 | 5,891 | 5,100 | 4,033 |
+| Lines the searches returned | 1,134 | 928 | 366 | 876 |
+| Sessions that ran `git diff` to look at their change | 2 | 7 | 4 | 4 |
+
+All 32 sessions fixed their bug: the project's whole suite passes, and no
+test file was changed.
+
+- **Version 0.3.1 made no difference**: 1.0% fewer tokens, fewer in three
+  of the eight and more in five.
+- **Version 0.4.0 took 11.6% fewer than no plugin**, and its trial 19.5%
+  fewer. The trial was the hooks of 0.3.1 with the changes of 0.4.0 made
+  by the command around them, and a shorter session note of its own.
+- **It is one run each**, and that is not much. The same session run twice
+  differed by 7% to 57% in what it added. The two runs of 0.4.0 taken
+  together are 15% below the other two; by how the eight bugs differ,
+  anything from 31% fewer to 1% more fits them.
+
+Why the copies alone saved nothing, from what the sessions without the
+plugin and with 0.3.1 called for and got:
+
+- **Reading is two fifths of a session.** Of what a session without the
+  plugin added, 39% was files read, 19% what searches returned, 8% the
+  output of tests and git, and 35% the model's own thinking and writing,
+  which no copy shortens. (These are the model's counts, made for samples
+  of each kind and scaled up.) And all of that is a third of the context:
+  every call carries the 48,739 tokens from before the first one too.
+- **A copy saves Claude a fifth, not a third.** See the next table.
+- **The agent read more code.** It asks for a file in lines, a window of
+  200 or 400, and a line of a copy holds about twice the code. With 0.3.1
+  the reads returned 15% more code than without, and two to three times
+  as much in five of the eight sessions. So the reads cost 10% less, not
+  the 22% that a line of code costs less.
+- **Searches cost the same.** Fewer lines came back, each a whole
+  statement; 2% more tokens.
+- **The plugin spoke.** Its notes were 4,300 tokens over the eight
+  sessions, and seven sessions ran `git diff` to see whether the change
+  they had made in a copy was in the file.
+- **A pattern missed.** `func \(d \*Decoder\) decode(Map|MapFromSlice)\b`
+  found no function in the copies, where gofmt's spaces are gone. The
+  session read 440 lines to find it.
+
+Three files as a `Read` returns them, with a number in front of every
+line, counted by Claude Sonnet 5.6 and by `o200k_base`. The files are
+`build.go` of xpath, `vm/vmStmt.go` of anko and `decode_hooks.go` of
+mapstructure, 2,413 lines. Claude's count is of a session that reads the
+file, less one that reads a file of one line.
+
+| | Lines | Claude | `o200k_base` |
+| --- | --- | --- | --- |
+| The files | 2,413 | 32,510 | 21,149 |
+| Without comments and blank lines | 1,999 | 27,853, 14.3% fewer | 18,090, 14.5% fewer |
+| And without indentation | 1,999 | 27,931, 14.1% fewer | 16,218, 23.3% fewer |
+| And closing brackets on the line before | 1,540 | 26,490, 18.5% fewer | 14,903, 29.5% fewer |
+| The copies | 1,292 | 25,767, 20.7% fewer | 13,627, 35.6% fewer |
+
+Indentation costs Claude nothing, and neither do the spaces inside a line:
+the copies have 248 lines fewer than the layout above them and are 723
+tokens shorter, about what 248 lines cost at the 3.1 tokens a line that
+the step before shows. What a copy saves Claude is its comments and blank
+lines, and its lines. `o200k_base` credits the spaces as well, and has the
+copies a third smaller where Claude has them a fifth smaller.
+
+What version 0.4.0 changes is therefore not the copies. It tells the agent
+where a declaration ends, so that it reads that and not a window; it
+returns a search by file; it lets a pattern find the copy; and it says
+less. With it the reads returned no more code than without the plugin, as
+much in the trial and a fifth less as built, where 0.3.1 returned 15%
+more.
 
 ## Go's own tree
 

@@ -8,9 +8,12 @@ Grep, a look at a change with git. For each project this counts, in
 o200k_base tokens, what such a call returns on the files as they are and
 through the plugin, whose hooks are run as Claude Code runs them:
   read   every Go file whole; then the longer ones 20, 50 and 200 lines
-         at a time
+         at a time. Through the plugin a long file read with no limit
+         opens as its outline: that is counted by itself, and all of the
+         file is read as an agent gets it, with a limit
   grep   each name the project declares: the lines that match, and the
-         same with two lines around each
+         same with two lines around each, laid out as the plugin lays
+         them out
   diff   `git show` of the last 40 commits that change Go files, and what
          reading the copies of the changed files would take in its place
 
@@ -99,10 +102,12 @@ class Plugin:
         self.env = dict(os.environ, CLAUDE_PROJECT_DIR=self.src, CLAUDE_ENV_FILE=self.envfile)
         self.env.pop("LACONIC_OFF", None)
 
-    def hook(self, event, session, tool=None, **tool_input):
+    def hook(self, event, session, tool=None, response=None, **tool_input):
         ev = {"cwd": self.src, "session_id": session, "source": "startup"}
         if tool:
             ev.update(tool_name=tool, tool_input=tool_input)
+        if response is not None:
+            ev["tool_response"] = response
         out = sh([self.lac, "hook", event], self.src, input=json.dumps(ev), env=self.env).stdout
         return json.loads(out).get("hookSpecificOutput", {}) if out.strip() else {}
 
@@ -117,11 +122,18 @@ def reads(work, p, files):
         with open(f"{p.src}/{rel}", encoding="utf8", errors="replace") as f:
             text = copy = f.read()
         h = p.hook("pre-tool-use", "whole", "Read", file_path=f"{p.src}/{rel}")
+        outline = None
+        if "/.laconic/outline/" in h.get("updatedInput", {}).get("file_path", ""):
+            # A long file opens as its outline. All of it is had with a
+            # limit, as an agent reads on from an outline.
+            with open(h["updatedInput"]["file_path"], encoding="utf8", errors="replace") as f:
+                outline = as_read(lines_of(f.read())) + said("PreToolUse:Read", h)
+            h = p.hook("pre-tool-use", "whole", "Read", file_path=f"{p.src}/{rel}", limit=2000)
         if path := h.get("updatedInput", {}).get("file_path"):
             with open(path, encoding="utf8", errors="replace") as f:
                 copy = f.read()
             ending = path[path.rindex("/.laconic/mirror/") + len("/.laconic/mirror/" + rel) :]
-        whole.append({"rel": rel, "file": lines_of(text), "copy": lines_of(copy), "note": said("PreToolUse:Read", h)})
+        whole.append({"rel": rel, "file": lines_of(text), "copy": lines_of(copy), "note": said("PreToolUse:Read", h), "outline": outline})
     counts = tokens(work, [s for f in whole for s in (as_read(f["file"]), as_read(f["copy"]) + f["note"])])
     r = {
         "files": len(whole),
@@ -130,6 +142,9 @@ def reads(work, p, files):
         "whole": [sum(counts[0::2]), sum(counts[1::2])],
         "not_cheaper": sum(1 for a, b in zip(counts[0::2], counts[1::2]) if b >= a),
     }
+    # The files that open as an outline: all of each file, and its outline.
+    outlined = [(a, f["outline"]) for f, a in zip(whole, counts[0::2]) if f["outline"]]
+    r["outlined"] = [len(outlined), sum(a for a, _ in outlined), sum(tokens(work, [o for _, o in outlined])) if outlined else 0]
     long = [f for f in whole if len(f["file"]) >= LONG]
     r["long_files"] = len(long)
     for limit in PARTS:
@@ -155,9 +170,23 @@ def rg(pattern, where, globs, around):
     return [line.removeprefix("./") for line in out.splitlines()][:HEAD]
 
 
+def shown(p, sent, pattern, around, lines, where):
+    """What the plugin makes of what a search found, given to its hook as
+    Claude Code gives it: with paths from the working folder."""
+    below = os.path.relpath(where, p.src)
+    content = "\n".join(line if line == "--" else f"{below}/{line}" for line in lines)
+    tool_input = dict(sent, pattern=pattern, output_mode="content")
+    if around:
+        tool_input["-C"] = around
+    response = {"mode": "content", "numFiles": 0, "filenames": [], "content": content, "numLines": len(lines)}
+    h = p.hook("post-tool-use", "grep", "Grep", response, **tool_input)
+    return h.get("updatedToolOutput", {}).get("content", content)
+
+
 def searches(work, p, files, ending):
     """A search for each name declared outside test files, in the files and
-    where the plugin sends it. The plugin shows a copy under its file's name."""
+    where the plugin sends it. The plugin shows a copy under its file's name,
+    and lays the lines out by file."""
     names = set()
     for rel in files:
         if rel.endswith("_test.go"):
@@ -176,16 +205,15 @@ def searches(work, p, files, ending):
     h = p.hook("pre-tool-use", "grep", "Grep", pattern=names[0], path=p.src, glob="*.go", output_mode="content", **{"-n": True})
     sent = h.get("updatedInput", {})
     where, globs = sent.get("path", p.src), (sent.get("glob") or "*.go").split()
-    own = re.compile(re.escape(ending) + r"(?=[:-]\d)") if ending else None
     r = {"names": len(names)}
     for around in (0, 2):
         strings = []
         for name in names:
             pattern = rf"\b{name}\b"
-            found = rg(pattern, where, globs, around)
-            if own:
-                found = [own.sub("", line, count=1) for line in found]
-            strings += ["\n".join(rg(pattern, p.src, ["*.go"], around)), "\n".join(found)]
+            found = "\n".join(rg(pattern, where, globs, around))
+            if ending and found:
+                found = shown(p, sent, pattern, around, found.split("\n"), where)
+            strings += ["\n".join(rg(pattern, p.src, ["*.go"], around)), found]
         counts = tokens(work, strings)
         r[f"around_{around}"] = [sum(counts[0::2]), sum(counts[1::2])]
         r[f"around_{around}_dearer"] = sum(1 for a, b in zip(counts[0::2], counts[1::2]) if b > a)
@@ -232,6 +260,8 @@ def report(res):
         print(f"{name}: {rd['files']} Go files, {rd['lines']:,} lines; their copies have {rd['copy_lines']:,}")
         print(f"  {'tokens, o200k_base':44s} {'as it is':>10s} {'with laconic':>12s}")
         row("Read, every file whole", *rd["whole"])
+        if rd.get("outlined", [0])[0]:
+            row(f"  {rd['outlined'][0]} long files, opened with no limit: the outline", *rd["outlined"][1:])
         for limit in PARTS:
             ta, na, tb, nb = rd[f"part_{limit}"]
             if na:

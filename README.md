@@ -69,8 +69,9 @@ Measured so far:
 
   | | chi | fzf |
   | --- | --- | --- |
-  | `Read` of every file, whole | 33.3% fewer | 32.8% fewer |
-  | `Grep` for a name the project declares, the lines that match | 22% fewer | 12% fewer |
+  | `Read` of every file, whole | 34.0% fewer | 33.2% fewer |
+  | A long file opened with no limit: its outline, for the file | 2,900 for 52,511 | 18,245 for 261,509 |
+  | `Grep` for a name the project declares, the lines that match | 35% fewer | 27% fewer |
   | `git show` of 40 commits | 27% fewer | 15% fewer |
   | The longer files read 50 lines at a time: calls | 93 for 171 | 355 for 611 |
   | Tokens a call of those returns | 1.19 times | 1.13 times |
@@ -93,8 +94,12 @@ Measured so far:
   and what they come to in money. The copies of those versions had well
   under half the lines today's have, and `Read` puts a number in front of
   every line: by `o200k_base` a whole read saves four to six points less
-  now (37.1% then, 33.3% now on chi). Claude has not counted today's
-  copies.
+  now (37.1% then, 34.0% now on chi). Of today's copies Claude Sonnet 5.6
+  counted three as `Read` returns them: 20.7% fewer tokens than their
+  files (32,510 to 25,767), where `o200k_base` has 35.6%. Indentation and
+  the spaces inside a line cost Claude nothing. What a copy saves it is
+  its comments and blank lines, 14 points, and its lines, at about three
+  tokens each.
 - **Tokens without line numbers**, as Claude Opus 5.6 counts the text of
   nine files of this repository: 22.5% fewer (25,135 to 19,481), and 24.2%
   with short names on. These were counted when copies still joined
@@ -127,8 +132,23 @@ Measured so far:
   before it cost $1.27, because the agent read each file a second time by
   the copy's path before editing; a `Read` now says that is not needed.
   Where that version lost is in the first item above: a search, a read of
-  a part, a look at its own change. Version 0.3.0 is made for those, and
-  no session has been run with it yet.
+  a part, a look at its own change. Version 0.3.0 is made for those.
+- **Eight real bugs, fixed with and without.** Fixes that eight projects
+  made between July and December 2026, each given to Sonnet 5.6 as the
+  code before the fix and the tests of the fix, through a stand-in for
+  Claude Code's tools that runs the plugin's hooks. Every session fixed
+  its bug. What the eight sessions added to their context: 169,454 tokens
+  without the plugin, 167,781 with version 0.3.1, and 149,734 with version
+  0.4.0, which is 11.6% fewer; a trial of 0.4.0 before it was built came
+  to 136,466. Version 0.3.1 saved nothing because the agent read more
+  code through it, in windows of lines that hold twice as much; because
+  its searches cost what they did before; and because the plugin's own
+  notes and the agent's checks of its edits came on top. Version 0.4.0
+  says where a declaration begins and ends, lays a search out by file,
+  and says less. These are single runs, and the same session run twice
+  differed by 7% to 57%: the direction is plain, the size is not.
+  [bench/README.md](bench/README.md#real-sessions) has the method and the
+  numbers.
 
 Two things to know before relying on it:
 
@@ -195,17 +215,29 @@ changes that. laconic alone reads and writes the real files.
   written; if the repository has one, its settings are used.
 - **`Read` of a Go file** returns its compact copy: whole, by `offset` and
   `limit`, and whatever its size. Line numbers are the copy's.
+- **A long file opens as its outline.** A `Read` with no `limit` of a file
+  whose copy has more than 300 lines returns what the file declares and
+  where: `40..96: func(b*builder)processAxis(...)` for each declaration,
+  and the cases of the switches of long functions. The agent reads the
+  lines it needs, with `offset` and `limit`, from the copy.
 - **`Grep`** searches the compact copies and shows the files under their
   own paths, with the copy's line numbers, so a line it finds can be read
   with `Read` at that number. A `glob` or `type` that picks Go files picks
   their copies. Files of other kinds are not in the mirror: if some of
   them match too, a note names them.
+- **A pattern written for the file finds the copy.** A copy has none of
+  gofmt's spaces, so the search runs with a pattern in which a space may
+  be absent: `func \(d \*T\) f` finds `func(d*T)f`.
+- **What a search finds is laid out by file**: the path once, then the
+  lines with their numbers. A match on the first line of a declaration is
+  numbered `first..last`, so that it can be read as one piece, and lines
+  asked for after such a match (`-A`) stop where it ends.
 - **To change a file** the agent edits or writes the compact copy,
   `.laconic/mirror/<same path>.lc`. The first `Read` of a file in a
   conversation says where that is, and that the copy counts as read. The
   change is merged into the real file at once, which keeps its comments
-  and layout. A change that cannot be merged is undone and the agent is
-  told why. An `Edit` or `Write` that names the real file is sent to the
+  and layout, and the agent is told in a few words that it is there. A
+  change that cannot be merged is undone and the agent is told why. An `Edit` or `Write` that names the real file is sent to the
   copy, or refused with the copy's path.
 - **The copy stays as the agent left it** for the rest of the
   conversation, so it can go on editing the text it wrote, comments
@@ -373,8 +405,17 @@ LACONIC_BIN=/tmp/laconic claude --plugin-dir ./claude
   (a statement to a line, copies named `.lc`, git's filter, the copy's
   lines for command output, copies kept over a resume and a compaction)
   was tried by sending its hooks the events Claude Code documents, and
-  git, gofmt and ripgrep were run for real on what the hooks set up. Not
-  tried: sessions that compact or resume, short names, macOS.
+  git, gofmt and ripgrep were run for real on what the hooks set up.
+  Versions 0.3.1 and 0.4.0 then ran in sessions that fix real bugs, eight
+  each and eight more with a trial of 0.4.0, with Sonnet 5.6 working
+  through a stand-in for Claude Code's tools that sends every call to the
+  hooks and applies what they answer; every session fixed its bug, with
+  no call refused and no edit lost. What 0.4.0 adds (a long file as its
+  outline, a search laid out by file with the lines a declaration spans,
+  a pattern made for the copies) has been run that way only, and not in
+  Claude Code itself; and none of its sessions asked for a long file with
+  no limit, so the outline was not read in one. Not tried: sessions that
+  compact or resume, short names, macOS.
 - **On a very large repository each call waits.** Every hook call looks
   at all files for changes, and a `Read`, `Edit`, `Write`, `Grep` or shell
   command makes one or two: 0.5 s each in Go's own tree, 0.02 s in fzf.
