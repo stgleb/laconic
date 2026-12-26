@@ -205,6 +205,39 @@ func TestGitFilterAndARepositorysOwnAttributes(t *testing.T) {
 	}
 }
 
+// git takes one file of attributes for all of a user's repositories, the one
+// core.attributesFile names, and laconic takes that setting for the session.
+// What the user's own file says must go on holding there.
+func TestGitFilterKeepsTheUsersOwnAttributes(t *testing.T) {
+	// The file where git looks for it when nothing names one.
+	home := t.TempDir()
+	write(t, filepath.Join(home, "git", "attributes"), "*.txt diff=notes")
+	t.Setenv("XDG_CONFIG_HOME", home)
+	root := repo(t, map[string]string{"a.go": src, "notes.txt": "hi\n"})
+	envFile, _ := withGit(t, root)
+	if got := sh(t, root, envFile, `git check-attr diff -- a.go notes.txt`); got != "a.go: diff: laconic\nnotes.txt: diff: notes\n" {
+		t.Errorf("with attributes of the user's:\n%s", got)
+	}
+
+	// A file the user's settings name.
+	named := filepath.Join(t.TempDir(), "my attributes")
+	write(t, named, "*.txt diff=mine\n")
+	root = repo(t, map[string]string{"a.go": src, "notes.txt": "hi\n"})
+	if out, err := exec.Command("git", "-C", root, "config", "core.attributesFile", named).CombinedOutput(); err != nil {
+		t.Fatalf("git config: %v\n%s", err, out)
+	}
+	envFile, _ = withGit(t, root)
+	if got := sh(t, root, envFile, `git check-attr diff -- a.go notes.txt`); got != "a.go: diff: laconic\nnotes.txt: diff: mine\n" {
+		t.Errorf("with a file of attributes the settings name:\n%s", got)
+	}
+	// The session starts again: the file laconic wrote is not taken for
+	// the user's and copied into itself.
+	run(t, "session-start", map[string]any{"cwd": root, "source": "compact"})
+	if got := read(t, filepath.Join(root, ".laconic", "gitattributes")); strings.Count(got, "diff=mine") != 1 || strings.Count(got, "diff=laconic") != 1 {
+		t.Errorf("attributes after a second start:\n%s", got)
+	}
+}
+
 // Words that go into shell code are quoted for it, whatever is in them.
 func TestShellQuoting(t *testing.T) {
 	for _, word := range []string{"/usr/bin/laconic", "/home/a b/it's/la\"co$nic`x`\\", ""} {
