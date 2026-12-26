@@ -7,6 +7,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"go/scanner"
 	"go/token"
 	"io/fs"
@@ -332,11 +333,47 @@ func TestHookCommand(t *testing.T) {
 		t.Fatalf("pre-tool-use: exit %d, %q", code, out)
 	}
 
+	// A long file opens as its outline, and a part of it is a part of the copy.
+	const long = "internal/hook/hook_test.go"
+	outline := filepath.Join(root, ".laconic", "outline", long+".txt")
+	out, code = hook("pre-tool-use", `{"tool_name":"Read","tool_input":{"file_path":"`+filepath.Join(root, long)+`"}}`)
+	if code != 0 || !strings.Contains(out, `"file_path":"`+outline+`"`) || !strings.Contains(out, "outline") {
+		t.Fatalf("pre-tool-use, a long file: exit %d, %q", code, out)
+	}
+	if text := string(read(t, outline)); !strings.HasPrefix(text, "1: package hook\n") || !regexp.MustCompile(`(?m)^\d+\.\.\d+: func TestSessionStartSetsUpTheMirror\(t\*testing\.T\)$`).MatchString(text) {
+		t.Errorf("the outline:\n%.300s", text)
+	}
+	out, code = hook("pre-tool-use", `{"tool_name":"Read","tool_input":{"file_path":"`+filepath.Join(root, long)+`","offset":40,"limit":20}}`)
+	if code != 0 || !strings.Contains(out, `"file_path":"`+filepath.Join(root, ".laconic", "mirror", long+copyExt)+`"`) {
+		t.Fatalf("pre-tool-use, a part of a long file: exit %d, %q", code, out)
+	}
+
+	// A search is sent to the copies with a pattern that allows for their
+	// spelling, and what it finds is laid out by file, with the lines a
+	// declaration spans.
+	mirrored := filepath.Join(root, ".laconic", "mirror")
+	out, code = hook("pre-tool-use", `{"cwd":"`+root+`","tool_name":"Grep","tool_input":{"pattern":"func Register\\(p Plugin\\) \\{","output_mode":"content"}}`)
+	if code != 0 || !strings.Contains(out, `"path":"`+mirrored+`"`) || !strings.Contains(out, `"pattern":"func ?Register\\(p ?Plugin\\) ?\\{"`) {
+		t.Fatalf("pre-tool-use, a search: exit %d, %q", code, out)
+	}
+	at := 0
+	for i, line := range strings.Split(string(read(t, copy)), "\n") {
+		if strings.HasPrefix(line, "func Register(p Plugin){") {
+			at = i + 1
+		}
+	}
+	out, code = hook("post-tool-use", fmt.Sprintf(`{"cwd":%q,"tool_name":"Grep","tool_input":{"pattern":"x","path":%q,"output_mode":"content"},`+
+		`"tool_response":{"mode":"content","content":".laconic/mirror/plugin/plugin.go.lc:%d:func Register(p Plugin){"}}`, root, mirrored, at))
+	if code != 0 || at == 0 || !regexp.MustCompile(fmt.Sprintf(`"content":"plugin/plugin\.go\\n%d\.\.\d+:func Register\(p Plugin\)\{"`, at)).MatchString(out) {
+		t.Fatalf("post-tool-use, a search: exit %d, line %d, %q", code, at, out)
+	}
+
 	// An edit of the copy, as the Edit tool leaves it, reaches the original.
 	min := read(t, copy)
 	os.WriteFile(copy, append(bytes.TrimRight(min, "\n"), "\nfunc hooked()int{return 1}\n"...), 0o644)
 	out, code = hook("post-tool-use", `{"tool_name":"Edit","tool_input":{"file_path":"`+copy+`"}}`)
-	if code != 0 || out != "" {
+	// The agent is told in a few words that the file has the change.
+	if code != 0 || !strings.Contains(out, `"additionalContext":"laconic: `+rel+` is updated."`) {
 		t.Fatalf("post-tool-use: exit %d, %q", code, out)
 	}
 	if !bytes.Contains(read(t, root, rel), []byte("\n\nfunc hooked() int { return 1 }\n")) {
