@@ -312,6 +312,9 @@ func (g *guard) writes(rel string) string {
 const diffs = "laconic: this would print source files as they are on disk. `git diff --stat` and `git status` show what changed; " +
 	"for the text of a file use Read and Grep, which give its compact form."
 
+const patches = "laconic: in this session git shows source files in compact form, and a diff of that form does not apply as a patch. " +
+	"To keep a change, commit or stash it, or use `git format-patch`; to look at it, let git print it."
+
 // abs returns the absolute path that a word names, or nothing if that
 // cannot be told from the word.
 func (g *guard) abs(word string) string {
@@ -407,7 +410,7 @@ func (g *guard) check(c command) string {
 	case searchers[name]:
 		return g.search(name, args, c.piped)
 	case name == "git":
-		return g.git(args)
+		return g.git(args, kept(c.outs))
 	case name == "gofmt" || name == "goimports":
 		// With -l it lists names and with -w it rewrites the layout;
 		// otherwise it prints the file, or what it would change in it.
@@ -529,8 +532,17 @@ func (g *guard) search(name string, args []string, piped bool) string {
 	return ""
 }
 
+// kept reports whether what a command prints is sent to a file that keeps
+// it, as against shown, or sent nowhere.
+func kept(outs []string) bool {
+	return slices.ContainsFunc(outs, func(out string) bool {
+		return !strings.HasPrefix(out, "&") && !strings.HasPrefix(out, "/dev/")
+	})
+}
+
 // git checks a git command: a diff, a show or a blame prints source files.
-func (g *guard) git(args []string) string {
+// saved says that what it prints goes to a file.
+func (g *guard) git(args []string, saved bool) string {
 	cwd := g.cwd
 	defer func() { g.cwd = cwd }()
 	i := 0
@@ -555,17 +567,25 @@ func (g *guard) git(args []string) string {
 	// is git's filter, unless the command leaves the filter out or compares
 	// files that are not the repository's. A stash is shown without it.
 	compact := g.filtered && !has(rest, "--no-textconv", "--binary", "--no-index")
+	// A diff that is written to a file is a patch in the making, and one
+	// of compact text applies to no file.
+	patched := func() string {
+		if compact && saved && g.pathspecs(rest, true, false) != "" {
+			return patches
+		}
+		return g.pathspecs(rest, true, compact)
+	}
 	switch sub {
 	case "diff", "show":
 		if !brief {
-			return g.pathspecs(rest, true, compact)
+			return patched()
 		}
 	case "log", "whatchanged", "reflog":
 		if has(rest, "-L") { // lines by their numbers in the real file
 			return g.pathspecs(rest, true, false)
 		}
 		if patch {
-			return g.pathspecs(rest, true, compact)
+			return patched()
 		}
 	case "stash":
 		if patch && slices.Contains(rest, "show") {

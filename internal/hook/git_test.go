@@ -133,6 +133,52 @@ func TestGitCommandsThroughTheFilter(t *testing.T) {
 	}
 }
 
+// A diff that is sent to a file is a patch in the making, and a diff of
+// compact text does not apply to the real files. Without the filter such a
+// command was refused like any diff; with it, it would go through and leave
+// a patch that nothing can use. It is refused, with the ways to keep a
+// change. Output that is thrown away, or shown, is no patch.
+func TestACompactDiffIsNotWrittenToAFile(t *testing.T) {
+	root := repo(t, map[string]string{"a.go": src, "notes.txt": "hi\n"})
+	withGit(t, root)
+	bash := func(command string) map[string]any {
+		in := tool("Bash", map[string]any{"command": command})
+		in["cwd"] = root
+		return run(t, "pre-tool-use", in)
+	}
+	for _, command := range []string{
+		"git diff > change.patch",
+		"git diff HEAD~1 >> ../all.patch",
+		"git show HEAD > last.diff",
+		"git log -p -2 > log.txt",
+		"cd . && git diff -- a.go >/tmp/a.patch 2>&1",
+	} {
+		answer := bash(command)
+		if answer == nil {
+			t.Errorf("%q went through", command)
+			continue
+		}
+		s := part(t, answer)
+		if why, _ := s["permissionDecisionReason"].(string); s["permissionDecision"] != "deny" || !strings.Contains(why, "patch") || !strings.Contains(why, "git format-patch") {
+			t.Errorf("%q: answer %v", command, s)
+		}
+	}
+	for _, command := range []string{
+		"git diff",
+		"git diff 2>/dev/null",
+		"git diff > /dev/null",
+		"git diff 2>&1 | head -40",
+		"git diff --stat > stat.txt",
+		"git diff -- notes.txt > notes.patch",
+		"git blame a.go > who.txt",
+		"git format-patch -1 HEAD",
+	} {
+		if answer := bash(command); answer != nil {
+			t.Errorf("%q: answer %v", command, answer)
+		}
+	}
+}
+
 // A repository can name a filter of its own for its source files, and what
 // it says goes before what laconic says. Named for another one, the files
 // are shown through laconic all the same. Told to treat them as no text at
