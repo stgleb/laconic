@@ -109,6 +109,11 @@ func TestSessionStartSetsUpTheMirror(t *testing.T) {
 	if s["hookEventName"] != "SessionStart" || !strings.Contains(note, "compact") {
 		t.Errorf("answer = %v", s)
 	}
+	// The note says what a copy looks like, and an agent writes the text
+	// of an Edit by it.
+	if !strings.Contains(note, "one statement to a line") || strings.Contains(note, "several statements") {
+		t.Errorf("the note does not describe the copies as they are: %q", note)
+	}
 }
 
 func TestSessionStartLeavesOtherFoldersAlone(t *testing.T) {
