@@ -32,10 +32,13 @@ func (Plugin) Outline(min []byte) ([]plugin.Decl, error) {
 	if err != nil {
 		return nil, fmt.Errorf("outline: %w", err)
 	}
-	line := func(p token.Pos) int { return fset.Position(p).Line }
+	// A place is where it is in the copy: a //line comment, which a copy
+	// keeps, would have it counted from another number.
+	at := func(p token.Pos) token.Position { return fset.PositionFor(p, false) }
+	line := func(p token.Pos) int { return at(p).Line }
 	// text is the source between two places, on one line.
 	text := func(from, to token.Pos) string {
-		return short(strings.ReplaceAll(string(min[fset.Position(from).Offset:fset.Position(to).Offset]), "\n", ""))
+		return short(strings.ReplaceAll(string(min[at(from).Offset:at(to).Offset]), "\n", ""))
 	}
 	lines := strings.Split(string(min), "\n")
 	var out []plugin.Decl
