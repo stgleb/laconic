@@ -36,6 +36,11 @@ func repo(t *testing.T, files map[string]string) string {
 	return root
 }
 
+// copyPath returns where the mirror copy of rel is.
+func copyPath(root, rel string) string {
+	return filepath.Join(root, ".laconic/mirror", rel) + ".lc"
+}
+
 func write(t *testing.T, path, text string) {
 	t.Helper()
 	os.MkdirAll(filepath.Dir(path), 0o755)
@@ -93,7 +98,7 @@ func tool(name string, input map[string]any) map[string]any {
 func TestSessionStartSetsUpTheMirror(t *testing.T) {
 	root := repo(t, map[string]string{"a.go": src})
 	s := part(t, run(t, "session-start", map[string]any{"cwd": root}))
-	if got := read(t, filepath.Join(root, ".laconic/mirror/a.go")); got != compact {
+	if got := read(t, copyPath(root, "a.go")); got != compact {
 		t.Errorf("mirror copy = %q", got)
 	}
 	if exists(filepath.Join(root, "laconic.json")) {
@@ -125,7 +130,7 @@ func TestSessionStartLeavesOtherFoldersAlone(t *testing.T) {
 
 func TestReadIsPointedAtTheMirrorCopy(t *testing.T) {
 	root := repo(t, map[string]string{"x/a.go": src, "notes.txt": "hi"})
-	mirror := filepath.Join(root, ".laconic/mirror/x/a.go")
+	mirror := copyPath(root, "x/a.go")
 	s := part(t, run(t, "pre-tool-use", tool("Read", map[string]any{"file_path": filepath.Join(root, "x/a.go"), "allow_large": true, "offset": 0.0})))
 	in, _ := s["updatedInput"].(map[string]any)
 	if in["file_path"] != mirror || in["allow_large"] != true {
@@ -166,7 +171,7 @@ func TestReadIsPointedAtTheMirrorCopy(t *testing.T) {
 func TestReadOfARangeGetsTheCopy(t *testing.T) {
 	root := repo(t, map[string]string{"a.go": src})
 	run(t, "session-start", map[string]any{"cwd": root})
-	mirror := filepath.Join(root, ".laconic/mirror/a.go")
+	mirror := copyPath(root, "a.go")
 	for _, in := range []map[string]any{
 		{"offset": 2.0},
 		{"limit": 1.0},
@@ -196,7 +201,7 @@ func big() string {
 func TestLargeFileIsServedFromItsCopy(t *testing.T) {
 	root := repo(t, map[string]string{"big.go": big()})
 	run(t, "session-start", map[string]any{"cwd": root})
-	path, mirror := filepath.Join(root, "big.go"), filepath.Join(root, ".laconic/mirror/big.go")
+	path, mirror := filepath.Join(root, "big.go"), copyPath(root, "big.go")
 	if n := len(read(t, mirror)); n < 256<<10 {
 		t.Fatalf("the copy is %d bytes, too small for this test", n)
 	}
@@ -216,7 +221,7 @@ func TestLargeFileIsServedFromItsCopy(t *testing.T) {
 func TestEditAndWriteArePointedAtTheCopy(t *testing.T) {
 	root := repo(t, map[string]string{"x/a.go": src, "notes.txt": "hi"})
 	run(t, "session-start", map[string]any{"cwd": root})
-	path, mirror := filepath.Join(root, "x/a.go"), filepath.Join(root, ".laconic/mirror/x/a.go")
+	path, mirror := filepath.Join(root, "x/a.go"), copyPath(root, "x/a.go")
 
 	s := part(t, run(t, "pre-tool-use", tool("Edit", map[string]any{"file_path": path, "old_string": "return 1", "new_string": "return 2", "replace_all": false})))
 	in, _ := s["updatedInput"].(map[string]any)
@@ -262,7 +267,7 @@ func TestEditAndWriteArePointedAtTheCopy(t *testing.T) {
 func TestEditReachesTheOriginalWhicheverFileIsNamed(t *testing.T) {
 	root := repo(t, map[string]string{"a.go": src})
 	run(t, "session-start", map[string]any{"cwd": root})
-	mirror := filepath.Join(root, ".laconic/mirror/a.go")
+	mirror := copyPath(root, "a.go")
 	write(t, mirror, strings.Replace(compact, "return 1", "return 4", 1))
 	if answer := run(t, "post-tool-use", tool("Edit", map[string]any{"file_path": filepath.Join(root, "a.go")})); answer != nil {
 		t.Errorf("answer = %v", answer)
@@ -283,7 +288,7 @@ func TestEditReachesTheOriginalWhicheverFileIsNamed(t *testing.T) {
 func TestWriteOverACopyKeepsTheComments(t *testing.T) {
 	root := repo(t, map[string]string{"a.go": src})
 	run(t, "session-start", map[string]any{"cwd": root})
-	mirror := filepath.Join(root, ".laconic/mirror/a.go")
+	mirror := copyPath(root, "a.go")
 	write(t, mirror, "package a\n\nfunc F() int {\n\treturn 5\n}\n\nfunc G() int { return 6 }\n")
 	if answer := run(t, "post-tool-use", tool("Write", map[string]any{"file_path": mirror})); answer != nil {
 		t.Errorf("answer = %v", answer)
@@ -301,7 +306,7 @@ func TestWriteOverACopyKeepsTheComments(t *testing.T) {
 func TestEditedCopyStaysAsWrittenForTheSession(t *testing.T) {
 	root := repo(t, map[string]string{"a.go": src})
 	run(t, "session-start", map[string]any{"cwd": root})
-	mirror := filepath.Join(root, ".laconic/mirror/a.go")
+	mirror := copyPath(root, "a.go")
 	edited := "package a\nfunc F() int {\n\tx := 1 // set\n\treturn x\n}\n"
 	write(t, mirror, edited) // what the Edit tool did
 	if answer := run(t, "post-tool-use", tool("Edit", map[string]any{"file_path": mirror})); answer != nil {
@@ -327,7 +332,7 @@ func TestEditedCopyStaysAsWrittenForTheSession(t *testing.T) {
 func TestEditOfTheCopyReachesTheOriginal(t *testing.T) {
 	root := repo(t, map[string]string{"a.go": src})
 	run(t, "session-start", map[string]any{"cwd": root})
-	mirror := filepath.Join(root, ".laconic/mirror/a.go")
+	mirror := copyPath(root, "a.go")
 	write(t, mirror, strings.Replace(compact, "return 1", "return 1+1", 1)) // what the Edit tool did
 	// Nothing is said about an edit that went through: the agent is told
 	// when one did not.
@@ -342,7 +347,7 @@ func TestEditOfTheCopyReachesTheOriginal(t *testing.T) {
 func TestEditThatDoesNotParseIsReported(t *testing.T) {
 	root := repo(t, map[string]string{"a.go": src})
 	run(t, "session-start", map[string]any{"cwd": root})
-	mirror := filepath.Join(root, ".laconic/mirror/a.go")
+	mirror := copyPath(root, "a.go")
 	write(t, mirror, "package a\nfunc F()int{return 1\n")
 	answer := run(t, "post-tool-use", tool("Edit", map[string]any{"file_path": mirror}))
 	if why, _ := answer["reason"].(string); answer["decision"] != "block" || !strings.Contains(why, "a.go") {
@@ -358,7 +363,7 @@ func TestEditThatDoesNotParseIsReported(t *testing.T) {
 func TestEditOfAStaleCopyIsReported(t *testing.T) {
 	root := repo(t, map[string]string{"a.go": src})
 	run(t, "session-start", map[string]any{"cwd": root})
-	mirror := filepath.Join(root, ".laconic/mirror/a.go")
+	mirror := copyPath(root, "a.go")
 	changed := strings.Replace(src, "return 1", "return 7", 1)
 	write(t, filepath.Join(root, "a.go"), changed)
 	write(t, mirror, "package a\nfunc F()int{return 2}\n")
@@ -375,7 +380,7 @@ func TestEditOfAStaleCopyIsReported(t *testing.T) {
 func TestNewFileWrittenAsACopyBecomesAnOriginal(t *testing.T) {
 	root := repo(t, map[string]string{"a.go": src})
 	run(t, "session-start", map[string]any{"cwd": root})
-	mirror := filepath.Join(root, ".laconic/mirror/x/b.go")
+	mirror := copyPath(root, "x/b.go")
 	write(t, mirror, "package x\nfunc G()int{return 2}\n")
 	s := part(t, run(t, "post-tool-use", tool("Write", map[string]any{"file_path": mirror})))
 	if want := "package x\n\nfunc G() int { return 2 }\n"; read(t, filepath.Join(root, "x/b.go")) != want {
@@ -396,7 +401,7 @@ func TestEditOfAnOriginalRefreshesItsCopy(t *testing.T) {
 	if answer := run(t, "post-tool-use", tool("Edit", map[string]any{"file_path": filepath.Join(root, "a.go")})); answer != nil {
 		t.Errorf("answer = %v", answer)
 	}
-	if got := read(t, filepath.Join(root, ".laconic/mirror/a.go")); !strings.Contains(got, "return 3") {
+	if got := read(t, copyPath(root, "a.go")); !strings.Contains(got, "return 3") {
 		t.Errorf("copy = %q", got)
 	}
 }
@@ -404,7 +409,7 @@ func TestEditOfAnOriginalRefreshesItsCopy(t *testing.T) {
 func TestGlobLeavesTheMirrorOut(t *testing.T) {
 	root := repo(t, map[string]string{"a.go": src})
 	run(t, "session-start", map[string]any{"cwd": root})
-	found := map[string]any{"filenames": []any{"a.go", ".laconic/mirror/a.go", "x/.laconic/mirror/b.go"},
+	found := map[string]any{"filenames": []any{"a.go", ".laconic/mirror/a.go.lc", "x/.laconic/mirror/b.go.lc"},
 		"durationMs": 3.0, "numFiles": 3.0, "truncated": false, "totalMatches": 3.0, "countIsComplete": true}
 	in := tool("Glob", map[string]any{"pattern": "**/*.go"})
 	in["tool_response"] = found
@@ -413,7 +418,7 @@ func TestGlobLeavesTheMirrorOut(t *testing.T) {
 		t.Errorf("updatedToolOutput = %v", out)
 	}
 	// Asked for by name, the mirror is shown.
-	in = tool("Glob", map[string]any{"pattern": ".laconic/mirror/**/*.go"})
+	in = tool("Glob", map[string]any{"pattern": ".laconic/mirror/**/*.lc"})
 	in["tool_response"] = found
 	if answer := run(t, "post-tool-use", in); answer != nil {
 		t.Errorf("answer = %v", answer)
@@ -430,19 +435,29 @@ func TestGrepSearchesTheCopies(t *testing.T) {
 		name string
 		in   map[string]any
 		path string
+		glob any // the filter by name the search goes on with
 	}{
-		{"a source file", map[string]any{"pattern": "F", "path": filepath.Join(root, "a.go")}, filepath.Join(mirror, "a.go")},
-		{"a relative path", map[string]any{"pattern": "F", "path": "x/b.go"}, filepath.Join(mirror, "x/b.go")},
-		{"a folder, by glob", map[string]any{"pattern": "F", "path": root, "glob": "*.go"}, mirror},
-		{"the working folder, by type", map[string]any{"pattern": "F", "type": "go", "output_mode": "content"}, mirror},
-		{"a subfolder", map[string]any{"pattern": "F", "path": filepath.Join(root, "x")}, filepath.Join(mirror, "x")},
-		{"a glob of two kinds", map[string]any{"pattern": "return 1", "glob": "*.{go,md}"}, mirror},
+		{"a source file", map[string]any{"pattern": "F", "path": filepath.Join(root, "a.go")}, copyPath(root, "a.go"), nil},
+		{"a relative path", map[string]any{"pattern": "F", "path": "x/b.go"}, copyPath(root, "x/b.go"), nil},
+		{"a folder, by glob", map[string]any{"pattern": "F", "path": root, "glob": "*.go"}, mirror, "*.go *.go.lc"},
+		{"the working folder, by type", map[string]any{"pattern": "F", "type": "go", "output_mode": "content"}, mirror, nil},
+		{"a subfolder", map[string]any{"pattern": "F", "path": filepath.Join(root, "x")}, filepath.Join(mirror, "x"), nil},
+		{"a glob of two kinds", map[string]any{"pattern": "return 1", "glob": "*.{go,md}"}, mirror, "*.{go,md} *.{go,md}.lc"},
+		{"a type and a glob", map[string]any{"pattern": "F", "type": "go", "glob": "x/** !*_test.go"}, mirror, "**/x/** **/x/**.lc !*_test.go !*_test.go.lc"},
+		{"a glob with a folder in it", map[string]any{"pattern": "F", "glob": "x/*.go,/x/b.go"}, mirror, "**/x/*.go **/x/*.go.lc **/x/b.go **/x/b.go.lc"},
+		{"a glob at any depth, and one left out", map[string]any{"pattern": "F", "glob": "**/b.go !x/a.go"}, mirror, "**/b.go **/b.go.lc !**/x/a.go !**/x/a.go.lc"},
 	} {
 		in := tool("Grep", c.in)
 		in["cwd"] = root
 		s := part(t, run(t, "pre-tool-use", in))
 		got, _ := s["updatedInput"].(map[string]any)
-		if got["path"] != c.path || got["pattern"] != c.in["pattern"] || got["glob"] != c.in["glob"] || got["type"] != c.in["type"] {
+		// A copy has its own ending, so a search that goes by name must
+		// ask for it: each pattern is there a second time with that
+		// ending. A pattern that names a folder is told from where the
+		// search tool was started, not from the folder searched: in the
+		// mirror it holds at any depth. A type cannot be told of the
+		// ending; the mirror holds source files only, and it is left out.
+		if _, typed := got["type"]; got["path"] != c.path || got["pattern"] != c.in["pattern"] || got["glob"] != c.glob || typed || got["output_mode"] != c.in["output_mode"] {
 			t.Errorf("%s: updatedInput = %v", c.name, got)
 		}
 		if note, has := s["additionalContext"]; has {
@@ -487,13 +502,13 @@ func TestGrepResultsNameTheFilesThemselves(t *testing.T) {
 	in := tool("Grep", map[string]any{"pattern": "F", "path": mirror})
 	in["cwd"] = root
 	in["tool_response"] = map[string]any{"mode": "content", "numFiles": 0.0, "filenames": []any{},
-		"content": ".laconic/mirror/a.go:2:func F()int{return 1}\n.laconic/mirror/x/b.go:2:[Omitted long matching line]", "numLines": 2.0}
+		"content": ".laconic/mirror/a.go.lc:2:func F()int{\n.laconic/mirror/a.go.lc-3-return 1}\n.laconic/mirror/x/b.go.lc:2:[Omitted long matching line]\n.laconic/mirror/x.lc/c.go.lc:7:x:=\".lc:\"", "numLines": 4.0}
 	out, _ := part(t, run(t, "post-tool-use", in))["updatedToolOutput"].(map[string]any)
-	if out["content"] != "a.go:2:func F()int{return 1}\nx/b.go:2:[Omitted long matching line]" || out["numLines"] != 2.0 {
+	if out["content"] != "a.go:2:func F()int{\na.go-3-return 1}\nx/b.go:2:[Omitted long matching line]\nx.lc/c.go:7:x:=\".lc:\"" || out["numLines"] != 4.0 {
 		t.Errorf("content: updatedToolOutput = %v", out)
 	}
 	in["tool_response"] = map[string]any{"mode": "files_with_matches", "numFiles": 2.0,
-		"filenames": []any{".laconic/mirror/a.go", filepath.Join(mirror, "x/b.go")}}
+		"filenames": []any{".laconic/mirror/a.go.lc", copyPath(root, "x/b.go")}}
 	out, _ = part(t, run(t, "post-tool-use", in))["updatedToolOutput"].(map[string]any)
 	if names, _ := out["filenames"].([]any); len(names) != 2 || names[0] != "a.go" || names[1] != filepath.Join(root, "x/b.go") {
 		t.Errorf("files: updatedToolOutput = %v", out)
@@ -591,7 +606,7 @@ func TestShellCommandsOnSourceFiles(t *testing.T) {
 		"wc -l a.go",
 		"ls -la",
 		"find . -name '*.go'",
-		"cat .laconic/mirror/a.go",
+		"cat .laconic/mirror/a.go.lc",
 		"cat missing.go",
 		"echo 'cat a.go'",
 		"echo hi > new.go",
@@ -609,7 +624,7 @@ func TestShellCommandsOnSourceFiles(t *testing.T) {
 func TestShellOutputLeavesTheMirrorOut(t *testing.T) {
 	root := repo(t, map[string]string{"a.go": src})
 	run(t, "session-start", map[string]any{"cwd": root})
-	response := map[string]any{"stdout": ".laconic/mirror/a.go\na.go\n./.laconic/mirror/x/b.go", "stderr": "", "interrupted": false, "isImage": false, "noOutputExpected": false}
+	response := map[string]any{"stdout": ".laconic/mirror/a.go.lc\na.go\n./.laconic/mirror/x/b.go.lc", "stderr": "", "interrupted": false, "isImage": false, "noOutputExpected": false}
 	in := tool("Bash", map[string]any{"command": "gofmt -l . && go vet ./..."})
 	in["tool_response"] = response
 	out, _ := part(t, run(t, "post-tool-use", in))["updatedToolOutput"].(map[string]any)
@@ -635,7 +650,7 @@ func TestNewFileIsEditedAsWritten(t *testing.T) {
 	root := repo(t, map[string]string{"a.go": src})
 	run(t, "session-start", map[string]any{"cwd": root})
 	text := "package a\n\n// G is new.\nfunc G() int {\n\treturn 7 // seven\n}\n"
-	path, mirror := filepath.Join(root, "b.go"), filepath.Join(root, ".laconic/mirror/b.go")
+	path, mirror := filepath.Join(root, "b.go"), copyPath(root, "b.go")
 	in := map[string]any{"file_path": path, "content": text}
 	if answer := run(t, "pre-tool-use", tool("Write", in)); answer != nil {
 		t.Fatalf("Write of a new file: %v", answer)
@@ -663,7 +678,7 @@ func TestNewFileIsEditedAsWritten(t *testing.T) {
 	}
 
 	// The same for a file written at the copy's path.
-	mirror = filepath.Join(root, ".laconic/mirror/c.go")
+	mirror = copyPath(root, "c.go")
 	typed := "package a\n// H is new.\nfunc H() int { return 8 }\n"
 	write(t, mirror, typed)
 	h = part(t, run(t, "post-tool-use", tool("Write", map[string]any{"file_path": mirror, "content": typed})))
@@ -690,5 +705,38 @@ func TestAHookThatPanicsIsAnError(t *testing.T) {
 	err := Run("boom", bytes.NewReader(in), &out)
 	if err == nil || !strings.Contains(err.Error(), "out of range") || out.Len() != 0 {
 		t.Errorf("Run = %v, output %q", err, out.String())
+	}
+}
+
+// An agent that makes up the copy's path from the file's own leaves the
+// ending out. A Read or a Write so named is sent to the copy; nothing is
+// written into the mirror under a name no sync would look for.
+func TestACopyNamedWithoutItsEndingIsFound(t *testing.T) {
+	root := repo(t, map[string]string{"a.go": src})
+	run(t, "session-start", map[string]any{"cwd": root})
+	bare := filepath.Join(root, ".laconic/mirror")
+	s := part(t, run(t, "pre-tool-use", tool("Read", map[string]any{"file_path": filepath.Join(bare, "a.go"), "limit": 5.0})))
+	if in, _ := s["updatedInput"].(map[string]any); in["file_path"] != copyPath(root, "a.go") || in["limit"] != 5.0 {
+		t.Errorf("Read: updatedInput = %v", in)
+	}
+	s = part(t, run(t, "pre-tool-use", tool("Write", map[string]any{"file_path": filepath.Join(bare, "x/new.go"), "content": "package x\n"})))
+	if in, _ := s["updatedInput"].(map[string]any); in["file_path"] != copyPath(root, "x/new.go") || in["content"] != "package x\n" {
+		t.Errorf("Write: updatedInput = %v", in)
+	}
+	// The event after it may name either path: the new file becomes an original.
+	write(t, copyPath(root, "x/new.go"), "package x\n")
+	s = part(t, run(t, "post-tool-use", tool("Write", map[string]any{"file_path": filepath.Join(bare, "x/new.go")})))
+	if note, _ := s["additionalContext"].(string); !strings.Contains(note, "created x/new.go") || read(t, filepath.Join(root, "x/new.go")) != "package x\n" {
+		t.Errorf("answer = %v", s)
+	}
+	// A file that is not source, or that has no copy to read, is left alone.
+	for _, in := range []map[string]any{
+		tool("Read", map[string]any{"file_path": filepath.Join(bare, "missing.go")}),
+		tool("Write", map[string]any{"file_path": filepath.Join(bare, "notes.txt"), "content": "hi"}),
+		tool("Read", map[string]any{"file_path": copyPath(root, "a.go")}),
+	} {
+		if answer := run(t, "pre-tool-use", in); answer != nil {
+			t.Errorf("%v: answer %v", in["tool_input"], answer)
+		}
 	}
 }

@@ -21,6 +21,9 @@ import (
 
 var bin string
 
+// copyExt ends the name of a mirror copy.
+const copyExt = ".lc"
+
 func TestMain(m *testing.M) {
 	dir, err := os.MkdirTemp("", "laconic-e2e-")
 	if err != nil {
@@ -135,7 +138,7 @@ func TestInitMirrorsOwnSource(t *testing.T) {
 	}
 	for _, rel := range files {
 		src := read(t, root, rel)
-		min := read(t, root, ".laconic", "mirror", rel)
+		min := read(t, root, ".laconic", "mirror", rel+copyExt)
 		if len(min) >= len(src) {
 			t.Errorf("%s: mirror is not smaller (%d >= %d)", rel, len(min), len(src))
 		}
@@ -165,7 +168,7 @@ func TestMirrorBuildsAndPassesTests(t *testing.T) {
 	for _, rel := range files {
 		dst := filepath.Join(mod, rel)
 		os.MkdirAll(filepath.Dir(dst), 0o755)
-		if err := os.WriteFile(dst, read(t, root, ".laconic", "mirror", rel), 0o644); err != nil {
+		if err := os.WriteFile(dst, read(t, root, ".laconic", "mirror", rel+copyExt), 0o644); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -187,7 +190,7 @@ func TestEditSyncCycle(t *testing.T) {
 	mustRun(t, root, "init")
 	const rel = "plugin/plugin.go"
 	orig := filepath.Join(root, rel)
-	mirror := filepath.Join(root, ".laconic", "mirror", rel)
+	mirror := filepath.Join(root, ".laconic", "mirror", rel+copyExt)
 
 	// A valid edit: verify notices, sync repairs.
 	edited := append(read(t, orig), "\nfunc added() int {\n\treturn 42\n}\n"...)
@@ -238,7 +241,7 @@ func TestEditSyncCycle(t *testing.T) {
 	if out := mustRun(t, root, "sync"); !strings.Contains(out, "warning: "+rel) {
 		t.Errorf("no warning for a bad mirror edit:\n%s", out)
 	}
-	if _, err := os.Stat(filepath.Join(root, ".laconic", "rejected", rel)); err != nil {
+	if _, err := os.Stat(filepath.Join(root, ".laconic", "rejected", rel+copyExt)); err != nil {
 		t.Error("bad mirror edit was not saved")
 	}
 	mustRun(t, root, "verify")
@@ -257,7 +260,7 @@ func TestShortNames(t *testing.T) {
 	root, files := copyRepo(t)
 	size := func() (n int) {
 		for _, rel := range files {
-			n += len(read(t, root, ".laconic", "mirror", rel))
+			n += len(read(t, root, ".laconic", "mirror", rel+copyExt))
 		}
 		return n
 	}
@@ -275,7 +278,7 @@ func TestShortNames(t *testing.T) {
 	mustRun(t, root, "verify")
 
 	const rel = "internal/mirror/mirror.go"
-	mirror := filepath.Join(root, ".laconic", "mirror", rel)
+	mirror := filepath.Join(root, ".laconic", "mirror", rel+copyExt)
 	min := read(t, mirror)
 	line, _, _ := bytes.Cut(min, []byte("\n"))
 	pairs := strings.Fields(string(line))
@@ -323,7 +326,7 @@ func TestHookCommand(t *testing.T) {
 	mustRun(t, root, "verify")
 
 	const rel = "plugin/plugin.go"
-	copy := filepath.Join(root, ".laconic", "mirror", rel)
+	copy := filepath.Join(root, ".laconic", "mirror", rel+copyExt)
 	out, code = hook("pre-tool-use", `{"tool_name":"Read","tool_input":{"file_path":"`+filepath.Join(root, rel)+`"}}`)
 	if code != 0 || !strings.Contains(out, `"file_path":"`+copy+`"`) {
 		t.Fatalf("pre-tool-use: exit %d, %q", code, out)
@@ -342,15 +345,38 @@ func TestHookCommand(t *testing.T) {
 	mustRun(t, root, "verify")
 
 	// A search of the source files is sent to the copies, and a search
-	// tool that honours .gitignore finds them there.
-	out, code = hook("pre-tool-use", `{"cwd":"`+root+`","tool_name":"Grep","tool_input":{"pattern":"func hooked","glob":"*.go"}}`)
-	if code != 0 || !strings.Contains(out, `"path":"`+filepath.Join(root, ".laconic", "mirror")+`"`) {
-		t.Fatalf("pre-tool-use Grep: exit %d, %q", code, out)
-	}
-	if rg, err := exec.LookPath("rg"); err == nil {
-		found, _ := exec.Command(rg, "-n", "--hidden", "--glob", "*.go", "func hooked", filepath.Join(root, ".laconic", "mirror")).Output()
-		if !strings.Contains(string(found), "plugin.go:") {
-			t.Errorf("rg in the mirror found %q", found)
+	// tool that honours .gitignore finds them there, by the filters the
+	// hook hands back: a copy has an ending of its own.
+	for _, filters := range []string{`"glob":"*.go"`, `"type":"go"`, `"type":"go","glob":"plugin/** !*_test.go"`, `"glob":"*.{go,md}"`, `"glob":"plugin/*.go"`} {
+		out, code = hook("pre-tool-use", `{"cwd":"`+root+`","tool_name":"Grep","tool_input":{"pattern":"func hooked",`+filters+`}}`)
+		var answer struct {
+			HookSpecificOutput struct {
+				UpdatedInput map[string]any `json:"updatedInput"`
+			} `json:"hookSpecificOutput"`
+		}
+		in := answer.HookSpecificOutput.UpdatedInput
+		if err := json.Unmarshal([]byte(out), &answer); err == nil {
+			in = answer.HookSpecificOutput.UpdatedInput
+		}
+		if code != 0 || in["path"] != filepath.Join(root, ".laconic", "mirror") {
+			t.Fatalf("pre-tool-use Grep with %s: exit %d, %q", filters, code, out)
+		}
+		rg, err := exec.LookPath("rg")
+		if err != nil {
+			continue
+		}
+		// As Claude Code calls it: a pattern to each --glob.
+		args := []string{"-n", "--hidden"}
+		if kind, _ := in["type"].(string); kind != "" {
+			args = append(args, "--type", kind)
+		}
+		glob, _ := in["glob"].(string)
+		for _, pattern := range strings.Fields(glob) {
+			args = append(args, "--glob", pattern)
+		}
+		found, _ := exec.Command(rg, append(args, "func hooked", in["path"].(string))...).Output()
+		if !strings.Contains(string(found), "plugin.go"+copyExt+":") {
+			t.Errorf("rg %v in the mirror found %q", args, found)
 		}
 		if all, _ := exec.Command(rg, "-l", "--hidden", "func hooked", root).Output(); strings.Contains(string(all), ".laconic") {
 			t.Errorf("rg in the repository found the copies: %q", all)

@@ -54,7 +54,7 @@ for (const p of goFiles('src')) {
   const text = fs.readFileSync(path.join(root, p), 'utf8');
   let copy = text;
   try {
-    copy = fs.readFileSync(path.join(root, '.laconic/mirror', p), 'utf8');
+    copy = fs.readFileSync(path.join(root, '.laconic/mirror', p + '.lc'), 'utf8');
   } catch {
     // Not mirrored: the file is served as it is.
   }
