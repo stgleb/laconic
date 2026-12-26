@@ -317,6 +317,29 @@ test file was changed.
   together are 15% below the other two; by how the eight bugs differ,
   anything from 31% fewer to 1% more fits them.
 
+In none of these sessions did the agent ask for a long file with no limit,
+so none was given an outline. The four fixes in the longest files, whose
+copies have about 800 to 1,100 lines, were therefore run twice more, without the
+plugin and with version 0.4.0, with one sentence more in the prompt: to
+begin by opening the file of the fix.
+
+| Fix, and the file opened first | Without | 0.4.0 |
+| --- | --- | --- |
+| jsonparser, `parser.go` | 31,947 | 15,185 |
+| mapstructure, `mapstructure.go` | 27,813 | 18,606 |
+| xpath, `query.go` | 29,992 | 28,849 |
+| etree, `etree.go` | 24,312 | 12,074 |
+| All four | 114,064 | 74,714 |
+| Tool calls | 36 | 43 |
+
+All eight sessions fixed their bug. Without the plugin the agent was given
+the first 28,000 characters of the file, where the stand-in's `Read` ends
+a page, and went on from there. With it the agent was given the outline,
+3,700 to 11,300 characters with its note, read one to six parts of the
+copy by the lines the outline names, and made its change in the copy.
+That is 34.5% fewer tokens over the four and fewer in each, by 4% to 52%;
+it is four pairs of single runs, of sessions that were told what to open.
+
 Why the copies alone saved nothing, from what the sessions without the
 plugin and with 0.3.1 called for and got:
 
