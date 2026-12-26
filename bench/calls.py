@@ -77,8 +77,10 @@ def lines_of(text):
 
 
 def as_read(lines, first=1):
-    """Lines as Read gives them: numbered, and cut at 2000 characters."""
-    return "\n".join(f"{first + i}\t{line[:2000]}" for i, line in enumerate(lines))
+    """Lines as Read gives them: a number and a tab in front of each. A long
+    line comes whole: Read cut one at 2000 characters once, and no longer
+    does."""
+    return "\n".join(f"{first + i}\t{line}" for i, line in enumerate(lines))
 
 
 def said(tool, answer):

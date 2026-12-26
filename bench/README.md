@@ -169,7 +169,14 @@ folder, or the folder given with `-w`.
 Run on 2026-12-26, with a build of the commit tagged `v0.2.0` and with
 version 0.3.0. Tokens are `o200k_base`, of the text as the tools give it:
 a number and a tab in front of every line of a `Read`, ripgrep's
-`path:line:` in front of a match.
+`path:line:` in front of a match. A line of a `Read` is counted whole,
+however long. `Read` used to cut a line at 2,000 characters; today it gives
+one of 4,900 whole, and no longer says that it cuts any. The script went on
+cutting them until [goldmark](https://github.com/yuin/goldmark) showed it:
+two generated files there hold lines of up to 37,000 bytes, so most of each
+file went uncounted, and little of its copy, which is wrapped at 160 bytes.
+Those copies seemed to cost 3.6 and 6.4 times their files to read. chi has
+no such line and fzf has one.
 
 chi, 91 Go files:
 
@@ -190,14 +197,14 @@ fzf, 92 Go files:
 | | As it is | Version 0.2.0 | Version 0.3.0 |
 | --- | --- | --- | --- |
 | Lines of the files, and of their copies | 36,534 | 5,936 | 20,829 |
-| `Read` of every file, whole | 391,234 | 240,291 | 262,876 |
+| `Read` of every file, whole | 391,405 | 240,462 | 263,047 |
 | The 26 files of 300 lines and more, 20 lines a call | 1,516 calls of 213 | 245 of 844 | 867 of 244 |
 | The same, 50 lines a call | 611 of 529 | 109 of 1,818 | 355 of 598 |
 | The same, 200 lines a call | 161 of 2,010 | 39 of 4,967 | 99 of 2,145 |
 | `Grep` for 300 names, the lines that match | 86,475 | 167,547 | 76,431 |
 | The same, with two lines around each | 230,043 | 514,551 | 222,814 |
 | `git show` of 40 commits | 118,456 | refused | 101,231 |
-| A `Read` of each changed file's copy in its place | | | 2,357,541 |
+| A `Read` of each changed file's copy in its place | | | 2,357,884 |
 
 - **Whole reads.** Every Go file is read once, in one conversation. The
   count through the plugin has the line that names the copy in it, which
