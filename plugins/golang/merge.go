@@ -2,9 +2,9 @@ package golang
 
 import (
 	"bytes"
-	"errors"
 	"fmt"
 	"go/format"
+	"go/parser"
 	"go/token"
 	"sort"
 	"strings"
@@ -232,13 +232,20 @@ func (Plugin) Merge(orig, edited, table []byte) ([]byte, error) {
 		return nil, err
 	}
 	if formatted {
-		return format.Source(out)
-	}
-	if _, err := scan(out); err != nil {
+		if out, err = format.Source(out); err != nil {
+			return nil, err
+		}
+	} else if _, err := scan(out); err != nil {
 		return nil, err
 	}
-	if parses(orig) && !parses(out) {
-		return nil, errors.New("edited source does not parse")
+	// What is left must be a Go file, if the original was one. go/format
+	// does not see to that: it takes a list of declarations or statements
+	// for source as well, and no text at all. A copy that was emptied, or
+	// lost its package clause, would empty the original or break it.
+	if parses(orig) {
+		if _, err := parser.ParseFile(token.NewFileSet(), "", out, parser.SkipObjectResolution); err != nil {
+			return nil, fmt.Errorf("edited source does not parse: %v", err)
+		}
 	}
 	return out, nil
 }

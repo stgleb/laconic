@@ -307,6 +307,30 @@ func TestWriteOverACopyKeepsTheComments(t *testing.T) {
 	}
 }
 
+// A Write that leaves a copy empty, or with no package clause, is no change
+// that can be carried over: the file would be emptied, or stop being a Go
+// file. The real file stays as it is, the agent is told, and the copy is
+// what it was.
+func TestACopyThatIsNoFileDoesNotTouchTheRealOne(t *testing.T) {
+	root := repo(t, map[string]string{"a.go": src})
+	run(t, "session-start", map[string]any{"cwd": root})
+	mirror := copyPath(root, "a.go")
+	before := read(t, mirror)
+	for _, written := range []string{"", "func F()int{\nreturn 1}\n"} {
+		write(t, mirror, written) // what the Write tool did
+		answer := run(t, "post-tool-use", tool("Write", map[string]any{"file_path": mirror}))
+		if why, _ := answer["reason"].(string); answer["decision"] != "block" || !strings.Contains(why, "a.go") || !strings.Contains(why, "parse") {
+			t.Errorf("copy written as %q: answer = %v", written, answer)
+		}
+		if got := read(t, filepath.Join(root, "a.go")); got != src {
+			t.Errorf("copy written as %q: the real file is now %q", written, got)
+		}
+		if got := read(t, mirror); got != before {
+			t.Errorf("copy written as %q: the copy is now %q", written, got)
+		}
+	}
+}
+
 // The agent goes on from the text it wrote: the copy is not put back in
 // compact form under its hands. That waits for the next session.
 func TestEditedCopyStaysAsWrittenForTheSession(t *testing.T) {

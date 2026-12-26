@@ -236,6 +236,30 @@ func TestMerge(t *testing.T) {
 	}
 }
 
+// A copy that is no Go file any more cannot be merged: one that was emptied,
+// or lost its package clause. go/format takes a list of declarations for
+// source, and nothing at all too, so for a gofmt-formatted original no check
+// said no: the original was emptied along with its copy.
+func TestMergeRefusesACopyThatIsNoFile(t *testing.T) {
+	for _, orig := range []string{
+		"package a\n\n// F returns one.\nfunc F() int {\n\treturn 1\n}\n",  // as gofmt leaves it
+		"package a\n\n// F returns one.\nfunc F()  int {\n  return 1\n}\n", // and not
+	} {
+		_, table := minify(t, orig)
+		for name, edited := range map[string]string{
+			"emptied":           "",
+			"a line break":      "\n",
+			"a comment":         "// nothing is left\n",
+			"no package clause": "func F()int{\nreturn 1}\n",
+			"statements":        "return 1\n",
+		} {
+			if merged, err := p.Merge([]byte(orig), []byte(edited), table); err == nil {
+				t.Errorf("%q: a copy that is no file (%s) was merged: the original is now %q", strings.SplitN(orig, "\n", 5)[3], name, merged)
+			}
+		}
+	}
+}
+
 func TestMergeUnformattedOriginal(t *testing.T) {
 	base := "package p\n\n  // F is odd.\n  func F( ) int {\n      x := 1   // one\n      return x\n  }\n"
 	min, _ := minify(t, base)
