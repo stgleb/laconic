@@ -135,7 +135,7 @@ func sessionStart(root string) (any, error) {
 	}
 	return specific("SessionStart", map[string]any{"additionalContext": "laconic: source files of this repository are served in compact form: " +
 		"no comments, several statements to a line. Read and Grep show that form, and their line numbers are its own. " +
-		"To change a file, Edit or Write its compact copy, " + mirrorDir(root) + "/<same relative path>: " +
+		"To change a file, Edit or Write its compact copy, " + mirrorDir(root) + "/<same relative path>" + mirror.CopyExt + ": " +
 		"the change reaches the real file at once, which keeps its comments and layout. " +
 		"Create a new file at its normal path. " +
 		"Line numbers in compiler and test output are the real file's: find the place with Grep. " +
@@ -182,8 +182,9 @@ func within(dir, path string) (string, bool) {
 }
 
 // target returns the file a tool call names: its repository-relative path
-// if it is a source file of the repository, or its path under the mirror if
-// it is a copy.
+// if it is a source file of the repository, or the path of its original if
+// it is a copy. A copy is known by its place in the mirror, with or without
+// the ending of its name.
 func target(root string, ev event) (source, copy string) {
 	path, _ := ev.Input["file_path"].(string)
 	if path == "" {
@@ -194,7 +195,7 @@ func target(root string, ev event) (source, copy string) {
 	}
 	path = filepath.Clean(path)
 	if rel, ok := within(mirrorDir(root), path); ok {
-		return "", rel
+		return "", strings.TrimSuffix(rel, mirror.CopyExt)
 	}
 	if rel, ok := within(root, path); ok && rel != mirror.Dir && !strings.HasPrefix(rel, mirror.Dir+"/") {
 		return rel, ""
@@ -217,9 +218,12 @@ func preToolUse(root string, ev event) (any, error) {
 // file points a Read, an Edit or a Write that names a source file at the
 // file's compact copy.
 func file(root string, ev event) (any, error) {
-	rel, _ := target(root, ev)
+	rel, named := target(root, ev)
 	if rel == "" {
-		return nil, nil
+		if named == "" {
+			return nil, nil
+		}
+		return copyNamed(root, ev, named)
 	}
 	if r, err := mirror.OpenDefault(root); err != nil || !r.Handles(rel) {
 		return nil, err
@@ -246,6 +250,28 @@ func file(root string, ev event) (any, error) {
 			return deny("laconic: " + rel + " is changed through its compact copy. Edit " + copy + ", with text as Read shows it."), nil
 		}
 	}
+	return redirect(input, ""), nil
+}
+
+// copyNamed answers a call that names a file in the mirror: the copy of
+// rel. An agent that makes the path up from the file's own leaves out the
+// ending a copy has. A Read or a Write so named is sent to the copy. An Edit
+// never gets here: Claude Code looks for the file before it asks a hook.
+func copyNamed(root string, ev event, rel string) (any, error) {
+	path, _ := ev.Input["file_path"].(string)
+	if ev.Tool == "Edit" || strings.HasSuffix(path, mirror.CopyExt) {
+		return nil, nil
+	}
+	r, err := mirror.OpenDefault(root)
+	if err != nil || !r.Handles(rel) {
+		return nil, err
+	}
+	copy := r.MirrorPath(rel)
+	if _, err := os.Stat(copy); err != nil && ev.Tool == "Read" {
+		return nil, nil // no copy to read: the call fails as it would have
+	}
+	input := clone(ev.Input)
+	input["file_path"] = copy
 	return redirect(input, ""), nil
 }
 

@@ -28,6 +28,14 @@ const (
 	Passthrough = "passthrough"
 )
 
+// CopyExt ends the name of every file laconic writes in place of a source
+// file: a mirror copy, and an edit of one that was set aside. A tool that
+// walks the tree for source files goes by the name, and so takes none of
+// these for its own. Named as their originals are, the copies were laid out
+// anew by a plain gofmt -w ., and the text an agent had read was gone from
+// the file it went on to edit.
+const CopyExt = ".lc"
+
 // Config is laconic.json at the repository root.
 type Config struct {
 	Plugins []string `json:"plugins"`
@@ -250,7 +258,7 @@ func (r *Repo) MapPath(rel string) string {
 
 // MirrorPath is where the minified copy of rel lives.
 func (r *Repo) MirrorPath(rel string) string {
-	return filepath.Join(r.Root, Dir, "mirror", filepath.FromSlash(rel))
+	return filepath.Join(r.Root, Dir, "mirror", filepath.FromSlash(rel)) + CopyExt
 }
 
 func (r *Repo) pluginFor(rel string) plugin.Plugin {
@@ -317,6 +325,7 @@ func (r *Repo) sync(all bool) (changed int, err error) {
 	}
 	if made, _ := os.ReadFile(r.stampPath()); len(r.Files) > 0 && string(made) != r.stamp() {
 		all = true // made by another version of the minifier, or under other settings
+		r.takeOver()
 	}
 	seen := map[string]bool{}
 	r.Restored, r.Rejected, r.Warnings = nil, map[string]string{}, nil
@@ -407,6 +416,30 @@ func (r *Repo) sync(all bool) (changed int, err error) {
 	return changed, writeJSON(r.statePath(), r.Files)
 }
 
+// takeOver brings a mirror made by an earlier version to the names of this
+// one. Copies were once named as their originals are: each gets its name, so
+// that an edit of one that was not synced yet is still found and merged.
+// Whatever else in the mirror is not named as a copy goes: a search of the
+// mirror would show it next to the copy that took its place.
+func (r *Repo) takeOver() {
+	dir := filepath.Join(r.Root, Dir, "mirror")
+	for rel, e := range r.Files {
+		if e.Status != Mirrored {
+			continue
+		}
+		was, now := filepath.Join(dir, filepath.FromSlash(rel)), r.MirrorPath(rel)
+		if _, err := os.Lstat(now); err != nil {
+			os.Rename(was, now)
+		}
+	}
+	filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
+		if err == nil && d.Type().IsRegular() && d.Name() != ".ignore" && !strings.HasSuffix(path, CopyExt) {
+			os.Remove(path)
+		}
+		return nil
+	})
+}
+
 // merge carries the edit made to the mirror copy of rel into its original,
 // whose current content is src. An edit that cannot be merged is set aside.
 func (r *Repo) merge(p plugin.Plugin, rel string, src, edited, table []byte) ([]byte, bool) {
@@ -424,7 +457,7 @@ func (r *Repo) merge(p plugin.Plugin, rel string, src, edited, table []byte) ([]
 // reject saves the edited mirror copy of rel under .laconic/rejected and
 // warns.
 func (r *Repo) reject(rel string, edited []byte, why string) {
-	kept := filepath.Join(Dir, "rejected", filepath.FromSlash(rel))
+	kept := filepath.Join(Dir, "rejected", filepath.FromSlash(rel)) + CopyExt
 	os.MkdirAll(filepath.Dir(filepath.Join(r.Root, kept)), 0o755)
 	os.WriteFile(filepath.Join(r.Root, kept), edited, 0o644)
 	if r.Rejected == nil {

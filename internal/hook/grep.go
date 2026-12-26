@@ -84,7 +84,40 @@ func grep(root string, ev event) (any, error) {
 		return nil, nil
 	}
 	input["path"] = filepath.Join(mirrorDir(root), filepath.FromSlash(rel))
+	// A filter by type cannot be told that a copy has an ending of its
+	// own; the mirror holds source files only, so without the type the
+	// search covers what the type did.
+	delete(input, "type")
+	if glob, _ := input["glob"].(string); glob != "" {
+		input["glob"] = strings.Join(inMirror(patterns(glob)), " ")
+	}
 	return redirect(input, elsewhere(root, ev, others)), nil
+}
+
+// inMirror turns the patterns of a filter by name into ones that find the
+// copies of the files they were written for.
+//
+// A copy has an ending of its own, so every pattern is given a second time
+// with it; as it stands, a pattern still takes in the folders it names.
+//
+// A pattern with a folder in it, such as cmd/*.go, is told by the search
+// tool from the folder the tool was started in, not from the one it
+// searches. That folder is not the mirror, and such a pattern found
+// nothing there. It is made to hold at any depth: it may then take in a
+// folder of the same name further down, and it misses nothing.
+func inMirror(patterns []string) []string {
+	var out []string
+	for _, pattern := range patterns {
+		not := ""
+		if strings.HasPrefix(pattern, "!") {
+			not, pattern = "!", pattern[1:]
+		}
+		if strings.Contains(strings.TrimSuffix(pattern, "/"), "/") && !strings.HasPrefix(pattern, "**/") {
+			pattern = "**/" + strings.TrimPrefix(pattern, "/")
+		}
+		out = append(out, not+pattern, not+pattern+mirror.CopyExt)
+	}
+	return out
 }
 
 // types are the file name endings of the file types a search is most often
@@ -292,6 +325,24 @@ func elsewhere(root string, ev event, others []string) string {
 		". Search those by path to see the lines."
 }
 
+// bare takes the ending of a copy's name out of the path that a line of a
+// search's output starts with. The path ends where the line does, or at the
+// number after it: ":12" on a line that matches, "-12" on one shown around a
+// match.
+func bare(line string) string {
+	for at := 0; ; at += len(mirror.CopyExt) {
+		i := strings.Index(line[at:], mirror.CopyExt)
+		if i < 0 {
+			return line
+		}
+		at += i
+		rest := line[at+len(mirror.CopyExt):]
+		if rest == "" || len(rest) > 1 && (rest[0] == ':' || rest[0] == '-') && '0' <= rest[1] && rest[1] <= '9' {
+			return line[:at] + rest
+		}
+	}
+}
+
 // found shows what a search of the mirror found under the files' own names.
 func found(root string, ev event) any {
 	path, _ := ev.Input["path"].(string)
@@ -319,7 +370,7 @@ func found(root string, ev event) any {
 		for i := range from {
 			if rest, ok := strings.CutPrefix(s, from[i]); ok {
 				changed = true
-				return to[i] + rest
+				return to[i] + bare(rest)
 			}
 		}
 		return s

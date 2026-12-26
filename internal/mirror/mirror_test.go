@@ -2,6 +2,7 @@ package mirror
 
 import (
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -31,6 +32,9 @@ func read(t *testing.T, path string) string {
 }
 
 const clean = "package a\n\n// F returns one.\nfunc F() int {\n\treturn 1 // one\n}\n"
+
+// copyOf returns where the mirror copy of rel is, below the root.
+func copyOf(rel string) string { return filepath.Join(Dir, "mirror", rel) + CopyExt }
 
 func TestSyncAndVerify(t *testing.T) {
 	root := t.TempDir()
@@ -124,7 +128,7 @@ func TestSyncMergesEditedMirror(t *testing.T) {
 	// An edit that does not parse is set aside; the original is left alone.
 	os.WriteFile(r.MirrorPath("a.go"), []byte("package a;func {"), 0o644)
 	r.Sync()
-	rejected := filepath.Join(root, Dir, "rejected", "a.go")
+	rejected := filepath.Join(root, Dir, "rejected", "a.go"+CopyExt)
 	if read(t, orig) != merged || len(r.Warnings) != 1 || read(t, rejected) != "package a;func {" || len(r.Verify()) != 0 {
 		t.Fatalf("warnings %v", r.Warnings)
 	}
@@ -159,7 +163,7 @@ func TestSyncShortNames(t *testing.T) {
 	}
 
 	// An edit made through a short form reaches the original under its name.
-	write(t, root, filepath.Join(Dir, "mirror", "a.go"), strings.Replace(read(t, copy), "a=9", "a=8", 1))
+	write(t, root, copyOf("a.go"), strings.Replace(read(t, copy), "a=9", "a=8", 1))
 	if _, err := r.Sync(); err != nil || len(r.Restored) != 1 || len(r.Warnings) != 0 {
 		t.Fatalf("Sync: %v %v %v", err, r.Restored, r.Warnings)
 	}
@@ -186,10 +190,10 @@ func TestSyncShortNames(t *testing.T) {
 	// Without its table an edited copy cannot be read back: it is set aside.
 	before := read(t, orig)
 	edited := strings.Replace(read(t, copy), "b=8", "b=7", 1)
-	write(t, root, filepath.Join(Dir, "mirror", "a.go"), edited)
+	write(t, root, copyOf("a.go"), edited)
 	os.Remove(r.MapPath("a.go"))
 	r.Sync()
-	rejected := filepath.Join(root, Dir, "rejected", "a.go")
+	rejected := filepath.Join(root, Dir, "rejected", "a.go"+CopyExt)
 	if read(t, orig) != before || len(r.Restored) != 0 || len(r.Warnings) != 1 || !strings.Contains(r.Warnings[0], "restore table") || read(t, rejected) != edited || len(r.Verify()) != 0 {
 		t.Fatalf("restored %v, warnings %v", r.Restored, r.Warnings)
 	}
@@ -370,10 +374,10 @@ func TestEditedCopyIsKeptAsWritten(t *testing.T) {
 		}
 		return r
 	}
-	copy := filepath.Join(root, Dir, "mirror", "a.go")
+	copy := filepath.Join(root, copyOf("a.go"))
 
 	edited := "package a\n// F returns two.\nfunc F() int {\n\treturn 2\n}\n"
-	write(t, root, ".laconic/mirror/a.go", edited)
+	write(t, root, copyOf("a.go"), edited)
 	r = sync(true)
 	if got := read(t, filepath.Join(root, "a.go")); !strings.Contains(got, "return 2 // one") || !strings.Contains(got, "// F returns two.") {
 		t.Errorf("original = %q", got)
@@ -384,7 +388,7 @@ func TestEditedCopyIsKeptAsWritten(t *testing.T) {
 
 	// The kept copy is edited again.
 	edited = strings.Replace(edited, "return 2", "return 2 + 1", 1)
-	write(t, root, ".laconic/mirror/a.go", edited)
+	write(t, root, copyOf("a.go"), edited)
 	sync(true)
 	if got := read(t, filepath.Join(root, "a.go")); !strings.Contains(got, "return 2 + 1 // one") || read(t, copy) != edited {
 		t.Errorf("original = %q, copy = %q", got, read(t, copy))
@@ -399,7 +403,7 @@ func TestEditedCopyIsKeptAsWritten(t *testing.T) {
 	}
 
 	// An edit that cannot be applied is dropped, and the copy with it.
-	write(t, root, ".laconic/mirror/a.go", "package a\nfunc F( {\n")
+	write(t, root, copyOf("a.go"), "package a\nfunc F( {\n")
 	r, _ = Open(root, false)
 	r.KeepEdits = true
 	r.Sync()
@@ -409,7 +413,7 @@ func TestEditedCopyIsKeptAsWritten(t *testing.T) {
 
 	// Without KeepEdits, as at the start of a session, a kept copy is put
 	// in compact form again.
-	write(t, root, ".laconic/mirror/a.go", edited)
+	write(t, root, copyOf("a.go"), edited)
 	sync(true)
 	if read(t, copy) != edited {
 		t.Fatalf("copy = %q", read(t, copy))
@@ -456,16 +460,16 @@ func TestNewFileStaysAsWritten(t *testing.T) {
 	r = open()
 	r.KeepEdits, r.Written = true, "b/new.go"
 	check(r)
-	if got := read(t, filepath.Join(root, Dir, "mirror", "b/new.go")); got != text || !r.Files["b/new.go"].Loose {
+	if got := read(t, filepath.Join(root, copyOf("b/new.go"))); got != text || !r.Files["b/new.go"].Loose {
 		t.Errorf("copy = %q, entry %+v", got, r.Files["b/new.go"])
 	}
-	if got := read(t, filepath.Join(root, Dir, "mirror", "a.go")); strings.Contains(got, "//") {
+	if got := read(t, filepath.Join(root, copyOf("a.go"))); strings.Contains(got, "//") {
 		t.Errorf("the copy of another file = %q", got)
 	}
 
 	// Written at the copy's path, in no particular layout.
 	typed := "package a\n// H is new.\nfunc H() int { return 8 }\n"
-	write(t, root, ".laconic/mirror/c/new.go", typed)
+	write(t, root, copyOf("c/new.go"), typed)
 	r = open()
 	r.KeepEdits = true
 	if made, err := r.Adopt("c/new.go"); !made || err != nil {
@@ -475,7 +479,7 @@ func TestNewFileStaysAsWritten(t *testing.T) {
 	if got := read(t, filepath.Join(root, "c/new.go")); got != "package a\n\n// H is new.\nfunc H() int { return 8 }\n" {
 		t.Errorf("original = %q", got)
 	}
-	if got := read(t, filepath.Join(root, Dir, "mirror", "c/new.go")); got != typed || !r.Files["c/new.go"].Loose {
+	if got := read(t, filepath.Join(root, copyOf("c/new.go"))); got != typed || !r.Files["c/new.go"].Loose {
 		t.Errorf("copy = %q, entry %+v", got, r.Files["c/new.go"])
 	}
 
@@ -485,7 +489,7 @@ func TestNewFileStaysAsWritten(t *testing.T) {
 	r = open()
 	r.KeepEdits = true
 	check(r)
-	if got := read(t, filepath.Join(root, Dir, "mirror", "d.go")); strings.Contains(got, "//") {
+	if got := read(t, filepath.Join(root, copyOf("d.go"))); strings.Contains(got, "//") {
 		t.Errorf("copy = %q", got)
 	}
 
@@ -493,7 +497,7 @@ func TestNewFileStaysAsWritten(t *testing.T) {
 	r = open()
 	check(r)
 	for _, rel := range []string{"b/new.go", "c/new.go"} {
-		if got := read(t, filepath.Join(root, Dir, "mirror", rel)); strings.Contains(got, "//") || r.Files[rel].Loose {
+		if got := read(t, filepath.Join(root, copyOf(rel))); strings.Contains(got, "//") || r.Files[rel].Loose {
 			t.Errorf("%s: copy = %q", rel, got)
 		}
 	}
@@ -516,7 +520,7 @@ func TestSyncSurvivesAPluginThatPanics(t *testing.T) {
 	if _, err := r.Sync(); err != nil {
 		t.Fatal(err)
 	}
-	write(t, root, ".laconic/mirror/a.go", "package a\nfunc F() int {\n\treturn 2\n}\n")
+	write(t, root, copyOf("a.go"), "package a\nfunc F() int {\n\treturn 2\n}\n")
 	if r, err = Open(root, false); err != nil {
 		t.Fatal(err)
 	}
@@ -530,7 +534,7 @@ func TestSyncSurvivesAPluginThatPanics(t *testing.T) {
 	if got := read(t, filepath.Join(root, "a.go")); !strings.Contains(got, "return 2 // one") || len(r.Rejected) != 0 {
 		t.Errorf("original = %q, rejected %v", got, r.Rejected)
 	}
-	if got := read(t, filepath.Join(root, Dir, "mirror", "a.go")); got != "package a\nfunc F()int{\nreturn 2}\n" {
+	if got := read(t, filepath.Join(root, copyOf("a.go"))); got != "package a\nfunc F()int{\nreturn 2}\n" {
 		t.Errorf("copy = %q", got)
 	}
 	// And the next sync finds nothing to do.
@@ -539,5 +543,95 @@ func TestSyncSurvivesAPluginThatPanics(t *testing.T) {
 	}
 	if n, err := r.Sync(); n != 0 || err != nil || len(r.Rejected) != 0 {
 		t.Errorf("Sync = %d, %v, rejected %v", n, err, r.Rejected)
+	}
+}
+
+// A copy is not named as a source file is. A tool that walks the tree for
+// source files goes by the name: gofmt -w . laid every copy out anew, the
+// copies were then kept in that form, and the text an agent had read was no
+// longer in the file it went on to edit.
+func TestCopiesAreNotNamedAsSourceFiles(t *testing.T) {
+	root := t.TempDir()
+	write(t, root, "a/a.go", clean)
+	write(t, root, "b.go", clean)
+	r, err := Open(root, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.Sync(); err != nil {
+		t.Fatal(err)
+	}
+	if got, want := r.MirrorPath("a/a.go"), filepath.Join(root, Dir, "mirror", "a", "a.go.lc"); got != want {
+		t.Errorf("MirrorPath = %q, want %q", got, want)
+	}
+	// An edit that is set aside is not named as one either.
+	write(t, root, copyOf("b.go"), "package a\nfunc F( {\n")
+	if _, err := r.Sync(); err != nil || len(r.Warnings) != 1 || !strings.Contains(r.Warnings[0], "b.go"+CopyExt) {
+		t.Fatalf("Sync: %v, warnings %v", err, r.Warnings)
+	}
+	if got := read(t, filepath.Join(root, Dir, "rejected", "b.go"+CopyExt)); !strings.Contains(got, "func F( {") {
+		t.Errorf("rejected copy = %q", got)
+	}
+	before := read(t, r.MirrorPath("a/a.go"))
+	filepath.WalkDir(filepath.Join(root, Dir), func(path string, d os.DirEntry, err error) error {
+		if err == nil && !d.IsDir() && strings.HasSuffix(path, ".go") {
+			t.Errorf("%s is named as a source file", path)
+		}
+		return nil
+	})
+	gofmt, err := exec.LookPath("gofmt")
+	if err != nil {
+		t.Skip("no gofmt to try it with")
+	}
+	out, err := exec.Command(gofmt, "-l", "-w", root).CombinedOutput()
+	if err != nil || strings.Contains(string(out), Dir) {
+		t.Errorf("gofmt -l -w: %v\n%s", err, out)
+	}
+	if read(t, r.MirrorPath("a/a.go")) != before {
+		t.Errorf("gofmt -w changed a copy: %q", read(t, r.MirrorPath("a/a.go")))
+	}
+}
+
+// A mirror made before copies had their own ending is taken over: the copies
+// get their names, an edit of one that was not synced yet is still merged,
+// and nothing named as a source file stays behind.
+func TestSyncRenamesCopiesOfAnEarlierFormat(t *testing.T) {
+	root := t.TempDir()
+	write(t, root, "a.go", clean)
+	write(t, root, "x/b.go", clean)
+	r, _ := Open(root, true)
+	if _, err := r.Sync(); err != nil {
+		t.Fatal(err)
+	}
+	old := func(rel string) string { return filepath.Join(root, Dir, "mirror", rel) }
+	for _, rel := range []string{"a.go", "x/b.go"} {
+		if err := os.Rename(r.MirrorPath(rel), old(rel)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write(t, root, filepath.Join(Dir, "mirror", "a.go"), strings.Replace(read(t, old("a.go")), "return 1", "return 2", 1))
+	write(t, root, filepath.Join(Dir, "mirror", "gone.go"), "package a\n") // the copy of a file that is no more
+	write(t, root, filepath.Join(Dir, "format"), "4 go {ShortNames:false}\n")
+
+	r, _ = Open(root, false)
+	if _, err := r.Sync(); err != nil || len(r.Warnings) != 0 {
+		t.Fatalf("Sync: %v, warnings %v", err, r.Warnings)
+	}
+	if got := read(t, filepath.Join(root, "a.go")); !strings.Contains(got, "return 2 // one") {
+		t.Errorf("the edit of an old copy was lost: %q", got)
+	}
+	for _, rel := range []string{"a.go", "x/b.go"} {
+		if got := read(t, r.MirrorPath(rel)); !strings.HasPrefix(got, "package a\nfunc F()int{") {
+			t.Errorf("%s: copy = %q", rel, got)
+		}
+	}
+	filepath.WalkDir(filepath.Join(root, Dir, "mirror"), func(path string, d os.DirEntry, err error) error {
+		if err == nil && !d.IsDir() && d.Name() != ".ignore" && !strings.HasSuffix(path, CopyExt) {
+			t.Errorf("%s was left behind", path)
+		}
+		return nil
+	})
+	if bad := r.Verify(); len(bad) != 0 {
+		t.Error(bad)
 	}
 }

@@ -108,8 +108,8 @@ tar -C "$tree" --exclude=./.git --exclude=./.laconic --exclude=./laconic.json -c
 n=0
 while IFS= read -r -d '' f; do
 	case $f in */testdata/*) continue ;; esac
-	if [ -f "$tree/.laconic/mirror/$f" ]; then
-		cp "$tree/.laconic/mirror/$f" "$min/$f"
+	if [ -f "$tree/.laconic/mirror/$f.lc" ]; then
+		cp "$tree/.laconic/mirror/$f.lc" "$min/$f"
 		n=$((n + 1))
 	fi
 done < <(cd "$tree" && find src -name '*.go' -print0)

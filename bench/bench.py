@@ -25,6 +25,7 @@ PROJECTS = {
 }
 RUNS = 5  # timings are the median of this many
 LONG = 2000  # a line longer than this many bytes counts as long
+COPY_EXT = ".lc"  # the ending laconic gives the name of a mirror copy
 HERE = os.path.dirname(os.path.abspath(__file__))
 MODES = (("plain", False), ("short", True))
 
@@ -131,16 +132,16 @@ def measure(work, name, short):
     r["table_bytes"] = sum(os.path.getsize(f"{src}/.laconic/map/{k}.map") for k in files)
     r["not_smaller"] = [k for k in files if state[k]["minBytes"] >= state[k]["origBytes"]]
     r["orig_lines"] = sum(read(f"{src}/{k}").count(b"\n") for k in files)
-    lines = [len(l) for k in files for l in read(f"{src}/.laconic/mirror/{k}").split(b"\n")]
+    lines = [len(l) for k in files for l in read(f"{src}/.laconic/mirror/{k}{COPY_EXT}").split(b"\n")]
     r["mirror_lines"] = len(lines) - len(files)
     r["longest_line"] = max(lines)
     r["bytes_on_long_lines_pct"] = round(100 * sum(n for n in lines if n > LONG) / sum(lines), 1)
     code = [k for k in files if not k.endswith("_test.go")]
     sets = {
         "orig": [f"{src}/{k}" for k in files],
-        "mirror": [f"{src}/.laconic/mirror/{k}" for k in files],
+        "mirror": [f"{src}/.laconic/mirror/{k}{COPY_EXT}" for k in files],
         "orig_nontest": [f"{src}/{k}" for k in code],
-        "mirror_nontest": [f"{src}/.laconic/mirror/{k}" for k in code],
+        "mirror_nontest": [f"{src}/.laconic/mirror/{k}{COPY_EXT}" for k in code],
     }
     if not short:
         # For comparison: the originals with only their comments removed.
@@ -165,7 +166,7 @@ def edit(work, name, short, files, kind):
     before = unformatted(src, files)
     edited = 0
     for i, rel in enumerate(files):
-        path = f"{src}/.laconic/mirror/{rel}"
+        path = f"{src}/.laconic/mirror/{rel}{COPY_EXT}"
         old = read(path)
         if kind == "append":
             new = old.rstrip(b"\n") + b"\nfunc laconicBenchProbe%d()int{return 1}\n" % i
@@ -221,7 +222,7 @@ def tests(work, name):
     replaced = 0
     for rel, e in state_of(mirror).items():
         if e["status"] == "mirrored":
-            shutil.copyfile(f"{mirror}/.laconic/mirror/{rel}", f"{mirror}/{rel}")
+            shutil.copyfile(f"{mirror}/.laconic/mirror/{rel}{COPY_EXT}", f"{mirror}/{rel}")
             replaced += 1
     for extra in (".laconic", ".git"):
         shutil.rmtree(f"{mirror}/{extra}")
