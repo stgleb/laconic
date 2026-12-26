@@ -375,6 +375,7 @@ func TestStdlib(t *testing.T) {
 			if after, err := tree(min, long); err != nil || !reflect.DeepEqual(before, after) {
 				t.Errorf("%s: minified copy is a different program (%v)", path, err)
 			}
+			outlineHolds(t, path, min)
 			if files%7 == 0 || testing.Short() { // the slow part
 				if merged, err := p.Merge(src, min, table); err != nil || !bytes.Equal(merged, src) {
 					t.Errorf("%s: merging an unedited copy changed the file (%v)", path, err)
