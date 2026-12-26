@@ -278,7 +278,7 @@ func shell(root string, ev event) (any, error) {
 		return nil, nil
 	}
 	g := guard{root: root, repo: r, cwd: ev.Cwd}
-	if _, err := os.Stat(gitMarker(root)); err == nil {
+	if _, err := os.Stat(gitMarker(root, ev.Session)); err == nil {
 		g.filtered = true
 	}
 	for _, c := range all {
@@ -294,8 +294,8 @@ type guard struct {
 	root string
 	repo *mirror.Repo
 	cwd  string // where the next command runs; empty once that cannot be told
-	// filtered says that in this session git shows source files through
-	// laconic, in compact form: see gitFilter.
+	// filtered says that in the session the command is from, git shows
+	// source files through laconic, in compact form: see gitFilter.
 	filtered bool
 }
 

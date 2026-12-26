@@ -62,7 +62,7 @@ func TestGitIsGivenLaconicAsItsFilter(t *testing.T) {
 	if got := read(t, attrs); !strings.Contains(got, "*.go diff=laconic\n") {
 		t.Errorf("attributes = %q", got)
 	}
-	if !exists(filepath.Join(root, ".laconic", "gitfilter")) {
+	if !exists(gitMarker(root, "")) {
 		t.Error("nothing says the filter is on")
 	}
 	if !strings.Contains(note, "`git diff`") || !strings.Contains(note, "compact") || strings.Contains(note, "--stat") {
@@ -184,6 +184,38 @@ func TestACompactDiffIsNotWrittenToAFile(t *testing.T) {
 	}
 }
 
+// Whether git shows compact text is a matter of one session's shell: the
+// one whose start set the filter in its environment. Another session in the
+// same repository may have none, and neither has one whose start went
+// wrong. Their git diff prints the real text, and stays refused.
+func TestGitFilterIsOneSessionsOwn(t *testing.T) {
+	root := repo(t, map[string]string{"a.go": src})
+	bash := func(session, command string) map[string]any {
+		in := tool("Bash", map[string]any{"command": command})
+		in["cwd"], in["session_id"] = root, session
+		return run(t, "pre-tool-use", in)
+	}
+	envFile := filepath.Join(t.TempDir(), "env.sh")
+	write(t, envFile, "")
+	t.Setenv("CLAUDE_ENV_FILE", envFile)
+	run(t, "session-start", map[string]any{"cwd": root, "source": "startup", "session_id": "with"})
+	t.Setenv("CLAUDE_ENV_FILE", "")
+	run(t, "session-start", map[string]any{"cwd": root, "source": "startup", "session_id": "without"})
+	if answer := bash("with", "git diff"); answer != nil {
+		t.Errorf("in the session that has the filter: answer %v", answer)
+	}
+	for _, session := range []string{"without", "never-started"} {
+		if bash(session, "git diff") == nil {
+			t.Errorf("git diff went through in the session %q, which has no filter", session)
+		}
+	}
+	// A session that had the filter and starts again without it has lost it.
+	run(t, "session-start", map[string]any{"cwd": root, "source": "resume", "session_id": "with"})
+	if bash("with", "git diff") == nil {
+		t.Error("git diff went through after the filter was lost")
+	}
+}
+
 // A repository can name a filter of its own for its source files, and what
 // it says goes before what laconic says. Named for another one, the files
 // are shown through laconic all the same. Told to treat them as no text at
@@ -194,13 +226,13 @@ func TestGitFilterAndARepositorysOwnAttributes(t *testing.T) {
 	if got := sh(t, root, envFile, `git check-attr diff -- a.go; git config --get diff.golang.textconv`); !strings.HasPrefix(got, "a.go: diff: golang\n'") || !strings.HasSuffix(got, "' textconv\n") {
 		t.Errorf("a shell command finds:\n%s", got)
 	}
-	if !exists(filepath.Join(root, ".laconic", "gitfilter")) {
+	if !exists(gitMarker(root, "")) {
 		t.Error("the filter is off")
 	}
 
 	root = repo(t, map[string]string{"a.go": src, ".gitattributes": "*.go -diff\n"})
 	envFile, note := withGit(t, root)
-	if exists(filepath.Join(root, ".laconic", "gitfilter")) || strings.Contains(read(t, envFile), "textconv") || !strings.Contains(note, "git diff --stat") {
+	if exists(gitMarker(root, "")) || strings.Contains(read(t, envFile), "textconv") || !strings.Contains(note, "git diff --stat") {
 		t.Errorf("the filter is on for files git takes for no text: env %q, note %q", read(t, envFile), note)
 	}
 	in := tool("Bash", map[string]any{"command": "git diff"})
