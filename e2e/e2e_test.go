@@ -473,6 +473,30 @@ func TestGitShowsTheCompactForm(t *testing.T) {
 	if got := session("git config --get core.quotepath; git diff HEAD~1", "GIT_CONFIG_COUNT=1", "GIT_CONFIG_KEY_0=core.quotepath", "GIT_CONFIG_VALUE_0=off"); !strings.HasPrefix(got, "off\n") || !strings.Contains(got, "+return 42}") {
 		t.Errorf("with a setting of the user's:\n%s", got)
 	}
+	// The filter is this repository's. The shell of the session may get
+	// to another one, or to another work tree of this one. Their files the
+	// agent reads as they are, so git shows them as they are: a diff there
+	// is of the real text, and can be kept as a patch.
+	other := t.TempDir()
+	if err := os.WriteFile(filepath.Join(other, "a.go"), []byte("package a\n\nfunc F() int {\n\treturn 1 // one\n}\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	tree := filepath.Join(t.TempDir(), "tree")
+	git("worktree", "add", "-q", tree, "HEAD")
+	for dir, script := range map[string]string{
+		other: "git init -q . && git add a.go && git -c user.name=t -c user.email=t@example.com commit -q -m one && sed -i.bak 's/return 1/return 2/' a.go && git diff",
+		tree:  "echo '// here too' >> " + rel + " && git diff",
+	} {
+		cmd := exec.Command("sh", "-c", `. "$1"; `+script, "sh", envFile)
+		cmd.Dir = dir
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("%s: %v\n%s", script, err, out)
+		}
+		if got := string(out); !strings.Contains(got, "\n+\treturn 2 // one\n") && !strings.Contains(got, "\n+// here too\n") {
+			t.Errorf("git diff in %s, which is not the session's repository:\n%s", dir, got)
+		}
+	}
 	// And the shell guard lets through what the filter covers.
 	if out := hook("pre-tool-use", `{"cwd":"`+root+`","tool_name":"Bash","tool_input":{"command":"git diff HEAD~1 && git show"}}`); out != "" {
 		t.Errorf("pre-tool-use Bash, git diff: %q", out)

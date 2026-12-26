@@ -168,7 +168,12 @@ func TestACompactDiffIsNotWrittenToAFile(t *testing.T) {
 			t.Errorf("%q: answer %v", command, s)
 		}
 	}
+	// In another repository the filter leaves files as they are, and a
+	// diff of them is a patch like any other.
+	other := t.TempDir()
 	for _, command := range []string{
+		"cd " + other + " && git diff > change.patch",
+		"git -C " + other + " diff > change.patch",
 		"git diff",
 		"git diff 2>/dev/null",
 		"git diff > /dev/null",

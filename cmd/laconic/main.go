@@ -25,7 +25,8 @@ const usage = `usage: laconic [-C dir] <command>
            post-tool-use-failure
   textconv <file>
            print a file in compact form; the hooks make this git's filter
-           for the shell commands of a session
+           for the shell commands of a session. Run anywhere but in dir,
+           it prints the file as it is
 `
 
 func main() {
@@ -38,8 +39,9 @@ func main() {
 		// Claude Code names the project itself; -C has no say here.
 		err = hook.Run(flag.Arg(1), os.Stdin, os.Stdout)
 	case "textconv":
-		// git names the file, and runs this where the repository is.
-		err = hook.Textconv(flag.Arg(1), os.Stdout)
+		// git names the file, and runs this at the top of the work tree
+		// it shows; -C says which repository the filter is for.
+		err = hook.Textconv(*dir, flag.Arg(1), os.Stdout)
 	default:
 		err = run(*dir, flag.Arg(0))
 	}
