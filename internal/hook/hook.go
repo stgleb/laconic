@@ -267,6 +267,10 @@ func file(root string, ev event) (any, error) {
 	input["file_path"] = copy
 	switch ev.Tool {
 	case "Read":
+		if path, note := outline(root, r, ev, rel); path != "" {
+			input["file_path"] = path
+			return redirect(input, note), nil
+		}
 		note := ""
 		if !told(root, ev, rel) {
 			note = "laconic: compact copy of " + rel + ". To change it, Edit " + copy + ", with no other Read first."
@@ -309,12 +313,20 @@ func copyNamed(root string, ev event, rel string) (any, error) {
 	case ev.Tool == "Edit":
 		_, _, err := sync(root, "", true)
 		return nil, err
-	case strings.HasSuffix(path, mirror.CopyExt):
-		return nil, nil
 	case ev.Tool == "Read":
 		if _, err := os.Stat(copy); err != nil {
 			return nil, nil // no copy to read: the call fails as it would have
 		}
+		if path, note := outline(root, r, ev, rel); path != "" {
+			input := clone(ev.Input)
+			input["file_path"] = path
+			return redirect(input, note), nil
+		}
+		if strings.HasSuffix(path, mirror.CopyExt) {
+			return nil, nil
+		}
+	case strings.HasSuffix(path, mirror.CopyExt):
+		return nil, nil
 	}
 	input := clone(ev.Input)
 	input["file_path"] = copy

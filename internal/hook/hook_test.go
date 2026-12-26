@@ -220,6 +220,88 @@ func TestLargeFileIsServedFromItsCopy(t *testing.T) {
 	}
 }
 
+// long is a Go file of 40 functions of a dozen lines.
+func long() string {
+	var b strings.Builder
+	b.WriteString("// Package a is long.\npackage a\n")
+	for i := 0; i < 40; i++ {
+		fmt.Fprintf(&b, "\n// F%d adds.\nfunc F%d(n int) int {\n", i, i)
+		for j := 0; j < 10; j++ {
+			fmt.Fprintf(&b, "\tn += %d\n", j)
+		}
+		b.WriteString("\treturn n\n}\n")
+	}
+	return b.String()
+}
+
+// An agent that opens a long file to find one function in it pays for all
+// of it; in the sessions that were measured, whole reads of long files were
+// the largest part of what was read. A Read of a long file with no limit is
+// answered with the file's outline: what it declares, and on which lines.
+// The agent reads those lines. A Read with a limit gets the copy, as before.
+func TestALongFileOpensAsAnOutline(t *testing.T) {
+	root := repo(t, map[string]string{"x/long.go": long(), "a.go": src})
+	run(t, "session-start", map[string]any{"cwd": root, "session_id": "s"})
+	path, mirror := filepath.Join(root, "x/long.go"), copyPath(root, "x/long.go")
+	outline := filepath.Join(root, ".laconic/outline/x/long.go.txt")
+	if n := strings.Count(read(t, mirror), "\n"); n != 481 {
+		t.Fatalf("the copy has %d lines", n)
+	}
+	ask := func(in map[string]any) (file any, note string) {
+		t.Helper()
+		ev := tool("Read", in)
+		ev["session_id"], ev["cwd"] = "s", root
+		s := part(t, run(t, "pre-tool-use", ev))
+		got, _ := s["updatedInput"].(map[string]any)
+		for k, v := range in {
+			if k != "file_path" && got[k] != v {
+				t.Errorf("Read %v: updatedInput %v", in, got)
+			}
+		}
+		note, _ = s["additionalContext"].(string)
+		return got["file_path"], note
+	}
+	for _, in := range []map[string]any{{"file_path": path}, {"file_path": path, "offset": 1.0}, {"file_path": mirror}, {"file_path": strings.TrimSuffix(mirror, ".lc")}} {
+		os.Remove(outline)
+		file, note := ask(in)
+		if file != outline {
+			t.Fatalf("Read %v: sent to %v", in, file)
+		}
+		lines := strings.Split(strings.TrimSuffix(read(t, outline), "\n"), "\n")
+		if len(lines) != 41 || lines[0] != "1: package a" || lines[1] != "2..13: func F0(n int)int" || lines[40] != "470..481: func F39(n int)int" {
+			t.Errorf("Read %v: the outline has %d lines:\n%s", in, len(lines), strings.Join(lines[:min(len(lines), 3)], "\n"))
+		}
+		// The note says what this is and how to go on: read by line, and
+		// change the copy.
+		if !strings.Contains(note, "outline") || !strings.Contains(note, "x/long.go") || !strings.Contains(note, "481 lines") ||
+			!strings.Contains(note, "offset and limit") || !strings.Contains(note, mirror) {
+			t.Errorf("Read %v: note %q", in, note)
+		}
+	}
+	// A part of the file is a part of the copy. The outline's note named
+	// the copy, so this Read brings no second note.
+	for _, more := range []map[string]any{{"limit": 50.0}, {"offset": 14.0, "limit": 12.0}, {"offset": 100.0}} {
+		more["file_path"] = path
+		if file, note := ask(more); file != mirror || note != "" {
+			t.Errorf("Read %v: sent to %v, note %q", more, file, note)
+		}
+	}
+	// A file that is not long is read whole.
+	if file, note := ask(map[string]any{"file_path": filepath.Join(root, "a.go")}); file != copyPath(root, "a.go") || !strings.Contains(note, "no other Read") {
+		t.Errorf("a short file: sent to %v, note %q", file, note)
+	}
+	// Nor is an outline served that is not much shorter than the copy: a
+	// file of two-line functions is as long as the list of them.
+	write(t, filepath.Join(root, "y/flat.go"), big()[:60000])
+	if file, _ := ask(map[string]any{"file_path": filepath.Join(root, "y/flat.go")}); file != copyPath(root, "y/flat.go") {
+		t.Errorf("a file of short functions: sent to %v", file)
+	}
+	// The outline is no source file, and git does not see it.
+	if out, _ := exec.Command("git", "-C", root, "status", "--porcelain", "--", ".laconic").Output(); len(out) != 0 {
+		t.Errorf("git status shows %q", out)
+	}
+}
+
 // The real file is changed by the merge only, which keeps its comments. A
 // Write that names a source file is carried out on its copy. So is an Edit,
 // if the text it replaces is in the copy; if not, the agent took it from
