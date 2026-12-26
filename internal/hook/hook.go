@@ -160,7 +160,7 @@ func sessionStart(root string, ev event) (any, error) {
 			"use Read, Grep and Edit. `git diff`, `git show`, `git log -p` and `git blame` show the compact form."
 	}
 	return specific("SessionStart", map[string]any{"additionalContext": "laconic: source files of this repository are served in compact form: " +
-		"no comments, several statements to a line. Read and Grep show that form, and their line numbers are its own. " +
+		"no comments or indentation, one statement to a line. Read and Grep show that form, and their line numbers are its own. " +
 		"To change a file, Edit or Write its compact copy, " + mirrorDir(root) + "/<same relative path>" + mirror.CopyExt + ": " +
 		"the change reaches the real file at once, which keeps its comments and layout. " +
 		"Create a new file at its normal path. " +
