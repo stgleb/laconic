@@ -338,7 +338,11 @@ LACONIC_BIN=/tmp/laconic claude --plugin-dir ./claude
   stash show -p`, `git show <commit>:<file>` and `git log -L` print the
   real text whatever the filter, and stay refused. So does a diff that is
   sent to a file, `git diff > fix.patch`: compact text does not apply as
-  a patch. `git format-patch` writes real ones, as always.
+  a patch. `git format-patch` writes real ones, as always. The compact
+  form has no comments, so a change to a comment alone shows as no change.
+  In another repository, and in another work tree of this one, the same
+  shell gets the real text: the filter is for the files the agent reads
+  in compact form.
 - **How far it has been tried:** Claude Code 2.1.358 with Haiku 4.5,
   Haiku 5.5 and Fable 5.2, on a three-function project and on
   [fzf](https://github.com/junegunn/fzf) (92 Go files, 1 MB), with the
