@@ -512,12 +512,12 @@ func TestPluginFiles(t *testing.T) {
 		}
 	}
 	load(&hooks, "..", "claude", "hooks", "hooks.json")
-	events := map[string]string{"SessionStart": "session-start", "PreToolUse": "pre-tool-use", "PostToolUse": "post-tool-use"}
+	events := map[string]string{"SessionStart": "session-start", "PreToolUse": "pre-tool-use", "PostToolUse": "post-tool-use", "PostToolUseFailure": "post-tool-use-failure"}
 	if len(hooks.Hooks) != len(events) {
 		t.Errorf("hooks.json has %d events, want %d", len(hooks.Hooks), len(events))
 	}
 	// Every tool the hook code answers for must be sent to it.
-	tools := map[string]string{"PreToolUse": "Read|Edit|Write|Grep|Bash", "PostToolUse": "Edit|Write|Glob|Grep|Bash"}
+	tools := map[string]string{"PreToolUse": "Read|Edit|Write|Grep|Bash", "PostToolUse": "Edit|Write|Glob|Grep|Bash", "PostToolUseFailure": "Bash"}
 	for event, groups := range hooks.Hooks {
 		if want := tools[event]; len(groups) != 1 || groups[0].Matcher != want {
 			t.Errorf("%s is asked for %+v, want the tools %q", event, groups, want)

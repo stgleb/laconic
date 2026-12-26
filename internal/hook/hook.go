@@ -35,17 +35,19 @@ type event struct {
 	Tool     string          `json:"tool_name"`
 	Input    map[string]any  `json:"tool_input"`
 	Response json.RawMessage `json:"tool_response"`
+	Error    string          `json:"error"` // of a tool call that failed
 }
 
 // events are the hooks by name, as the command line gives it.
 var events = map[string]func(root string, ev event) (any, error){
-	"session-start": sessionStart,
-	"pre-tool-use":  preToolUse,
-	"post-tool-use": postToolUse,
+	"session-start":         sessionStart,
+	"pre-tool-use":          preToolUse,
+	"post-tool-use":         postToolUse,
+	"post-tool-use-failure": postToolUseFailure,
 }
 
 // Run handles one event, named as on the command line: session-start,
-// pre-tool-use or post-tool-use. in is the event as Claude Code describes
+// pre-tool-use, post-tool-use or post-tool-use-failure. in is the event as Claude Code describes
 // it; what Run writes to out is the answer, and no answer means "carry on".
 //
 // Outside a git repository, in one with nothing to mirror, and with
@@ -162,7 +164,7 @@ func sessionStart(root string, ev event) (any, error) {
 		"To change a file, Edit or Write its compact copy, " + mirrorDir(root) + "/<same relative path>" + mirror.CopyExt + ": " +
 		"the change reaches the real file at once, which keeps its comments and layout. " +
 		"Create a new file at its normal path. " +
-		"Line numbers in compiler and test output are the real file's: find the place with Grep. " +
+		"Line numbers in compiler and test output are the real file's; a note with the output gives the copy's. " +
 		shell}), nil
 }
 
@@ -324,7 +326,7 @@ func postToolUse(root string, ev event) (any, error) {
 	case "Grep":
 		return found(root, ev), nil
 	case "Bash":
-		return shown(ev), nil
+		return bashed(root, ev)
 	case "Edit", "Write":
 		return edited(root, ev)
 	}
