@@ -414,7 +414,8 @@ the compact copies. The agent read more lines when a line held less,
 without the plugin; in characters that is 68,000, 66,000 and 61,000. What
 an agent reads at a time is so much text, whatever the text holds. A
 denser copy gives it more code for that, not fewer tokens, and a lighter
-one gives it less code. The compact layout was kept.
+one gives it less code. The compact layout was kept. The code of the
+trial is on the branch `claude/keep-lines-trial`.
 
 Why the copies alone saved nothing, from what the sessions without the
 plugin and with 0.3.1 called for and got:
@@ -460,6 +461,25 @@ tokens shorter, about what 248 lines cost at the 3.1 tokens a line that
 the step before shows. What a copy saves Claude is its comments and blank
 lines, and its lines. `o200k_base` credits the spaces as well, and has the
 copies a third smaller where Claude has them a fifth smaller.
+
+Other tokenizers count as `o200k_base` does. The same three files as a
+`Read` returns them, by the open tokenizer files of each model family,
+which is not a count by the models themselves:
+
+| Tokenizer | The copies | Indentation, a line |
+| --- | --- | --- |
+| `o200k_base`, of OpenAI's models since GPT-4o | 35.6% fewer | 0.94 tokens |
+| `cl100k_base`, of GPT-4; Llama 3.1 counts the same | 35.9% fewer | 0.94 |
+| Qwen 3 | 38.3% fewer | 0.94 |
+| Mistral Nemo | 35.7% fewer | 0.94 |
+| DeepSeek V3 | 32.0% fewer | 0.94 |
+| Gemma 3 | 29.5% fewer | none |
+| Claude Sonnet 5.6, counted by the model | 20.7% fewer | none |
+
+A thousand characters of a copy are 530 tokens for Claude, and a thousand
+of the file 454: the same amount of text costs a sixth more as a copy. For
+`o200k_base` they are 280 and 296. No agent on one of those models was
+tried.
 
 What version 0.4.0 changes is therefore not the copies. It tells the agent
 where a declaration ends, so that it reads that and not a window; it
