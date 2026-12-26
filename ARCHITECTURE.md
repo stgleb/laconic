@@ -100,6 +100,46 @@ type Patterned interface {
 in patterns which files are meant. The hooks hand them to git; see
 [Git's filter](#gits-filter).
 
+An `Outliner`:
+
+```go
+type Outliner interface {
+	Outline(min []byte) ([]Decl, error)
+}
+
+type Decl struct {
+	First, Last int    // the lines it begins and ends on
+	Head        string // on one line: a function without its body
+	Inner       bool   // a part of the declaration before it
+}
+```
+
+`Outline` says what a copy declares and where each declaration begins and
+ends. The hooks number a search match that begins a declaration with both
+lines, and open a long file as the list of its declarations; see
+[Events](#events). The Go plugin parses the copy, which is Go in any
+layout, and lists the package clause, every declaration of the file, and,
+for a function of more than 60 lines, the cases of three lines or more of
+the switches in its body or in a loop there: an interpreter's loop is one
+function of hundreds of lines, and one entry for it says nothing of where
+to read. Places are the copy's own, whatever a `//line` comment says.
+
+And a `Searcher`:
+
+```go
+type Searcher interface {
+	SearchPattern(pattern string) string
+}
+```
+
+`SearchPattern` returns the regular expression that finds in a copy what
+`pattern` finds in the file. The Go plugin makes spaces optional: a space,
+a tab and `\s`, written plainly or after a backslash, may be absent, and
+"one or more" of them becomes "any number". A character class is left as
+written, and so is a space that may already be absent or is counted.
+`func \(d \*T\) f` becomes `func ?\(d ?\*T\) ?f`, which matches
+`func(d*T)f` in the copy and the line of the file alike.
+
 Plugins are compiled into the binary and add themselves to the registry from
 an `init` function, the way `database/sql` drivers do. `cmd/laconic` pulls one
 in with a blank import. Which plugins run in a repository is decided by
@@ -569,17 +609,21 @@ SessionStart              sync; loose copies are made compact again, unless
                           the conversation goes on (resume, fork, compact);
                           make laconic git's filter for the session's shell;
                           tell the agent how files are served
-PreToolUse   Read         sync; point it at the copy, whole or in part
+PreToolUse   Read         sync; point it at the copy, whole or in part; a
+                          long file read with no limit, at its outline
 PreToolUse   Write        sync; point it at the copy
 PreToolUse   Edit         sync; point it at the copy if the copy holds the
                           text to replace, refuse it otherwise. For an
                           Edit that names the copy: sync, and no more
 PreToolUse   Grep         sync; point a search that reaches source files
-                          at the mirror
+                          at the mirror, with a pattern made for the copies
 PreToolUse   Bash         refuse a command that prints or writes an original
-PostToolUse  Edit, Write  merge the copy into the original, or say why not;
-                          a new file's copy is the file as written
-PostToolUse  Grep         show mirror paths as the files' own
+PostToolUse  Edit, Write  merge the copy into the original and say that it
+                          is there, or why not; a new file's copy is the
+                          file as written
+PostToolUse  Grep         show mirror paths as the files' own, each once;
+                          number a match that begins a declaration
+                          first..last
 PostToolUse  Glob         take .laconic/ out of the result
 PostToolUse  Bash         take lines that name .laconic/ out of the output;
                           give the copy's line for the places it names
@@ -603,23 +647,30 @@ PreToolUse Read,     hookSpecificOutput.updatedInput
                      hookSpecificOutput.additionalContext
                        one line: the copy's path, for changes, and
                        that it needs no second Read
+                     Read of a long file with no limit:
+                       file_path set to the file's outline, and
+                       additionalContext that says so and names the copy
                      Edit only, text not in the copy:
                        permissionDecision "deny", with the copy's path
 PreToolUse Grep      hookSpecificOutput.updatedInput
                        the call's input with path set to the mirror,
-                       glob set for the copies' names, and no type
+                       glob set for the copies' names, no type, and
+                       pattern as the plugin gives it for copies
                      hookSpecificOutput.additionalContext
                        the other files that hold a match, if any
 PreToolUse Bash      hookSpecificOutput.permissionDecision "deny"
                      hookSpecificOutput.permissionDecisionReason
                        which file, and to use Read, Grep or Edit
-PostToolUse Edit,    nothing, for a change that went through
-            Write    or decision "block" with reason
+PostToolUse Edit,    additionalContext "<file> is updated.", for a
+            Write      change that reached the real file
+                     or decision "block" with reason
                        the change was not applied, and why
                      or additionalContext "created <file>."
 PostToolUse Grep     hookSpecificOutput.updatedToolOutput
                        the result with .laconic/mirror/ and the copies'
-                       ending cut from paths
+                       ending cut from paths; lines of content under
+                       their file's path, numbered first..last where a
+                       declaration begins
 PostToolUse Glob     hookSpecificOutput.updatedToolOutput
                        the result without .laconic/ entries, counts lowered
 PostToolUse Bash     hookSpecificOutput.updatedToolOutput
@@ -649,6 +700,21 @@ in it, which has a context of its own; a line in it is a file that was
 named. The record goes when the conversation starts anew or is compacted,
 since the context that held the line may be gone, and after a week.
 
+A long file read with no limit opens as its outline. A `Read` without
+`limit`, from the first line, of a file whose copy has more than 300 lines
+is pointed at `.laconic/outline/<path>.txt`, which the hook writes then
+from the plugin's `Outline` of the copy: a line for each declaration,
+`first..last: heading`, and one indented by a space for each case listed
+of a long function. The note with it names the copy and says to read on
+with `offset` and `limit`; such a `Read` gets the copy as before. The
+outline is a file because a `Read` can be pointed at another file and not
+be given other text. It is not served where it would not be much shorter
+than the copy, under half its size: a file of many short functions is as
+long as the list of them. An agent opens a file to find its way in it. In
+the sessions that were measured, files read whole were seven in ten of the
+tokens that reading took, and the fix a session was for touched a function
+or two.
+
 **Grep.** The search is sent to the mirror if it can reach a source file:
 its path is one, or a folder with source files that pass its `glob` and
 `type`. The mirror holds no other files. For a search that could match
@@ -658,6 +724,26 @@ ones with a match in a note; the agent searches them by path if it wants
 the lines. The result's paths are rewritten to the files' own, so what the
 agent sees names one tree. Line numbers are the copy's, and
 `Read` with that `offset` gives that line.
+
+The search runs with the pattern that the plugins of the copies in reach
+give for it (`Searcher`). An agent writes `func \(d \*T\) f` for the
+code it knows; in a copy, which has none of gofmt's spaces, that found
+nothing, without a word, and the agent read 440 lines to find the
+function. The files that are not copies are looked through with the
+pattern as it was written.
+
+Lines of content are laid out by file: the path once, on a line of its
+own, then `12:text` for a match and `12-text` for a line around one, as
+`rg --heading` prints them. The search tool begins every line with the
+path, which was a fifth of what searches returned. A match on the first
+line of a declaration of more than one line is numbered `12..40:`, from
+the plugin's `Outline` of that copy, so that the agent can ask for just
+those lines. Without it an agent asks for a guess, 200 lines or 400, or
+for 40 lines after the match; and since a line of a copy holds about twice
+the code of a line of the file, a guess in lines takes in twice the code.
+For the same reason lines asked for after each match and not before it
+(`-A` alone) stop at the last line of such a declaration. A count and a
+list of files are left as they are.
 
 A copy's name has an ending, so the filters of a search are rewritten for
 the mirror. Each pattern of `glob` is given a second time with the ending.
@@ -886,7 +972,12 @@ is synced first, since the command may have changed the files it names.
   forms, rejected edits); and a run over every Go file under `GOROOT/src`,
   with and without short names, checking exact restore, an unchanged
   syntax tree, an identity merge, and that a copy made again with its own
-  table is the same.
+  table is the same. The outline of a copy: one of each kind of
+  declaration, the cases of a long function, a copy as an agent wrote it,
+  one with a `//line` comment, and over every file of that run what any
+  outline must hold. A search pattern for copies: what becomes of each
+  kind of space, and that it finds in a copy what the pattern finds in the
+  file.
 - `internal/mirror`: sync in every row of the table above, lost tables,
   deletions, and the same with short names on; copies kept as edited, and
   made compact again; a rebuild after the format or the settings changed;
@@ -902,13 +993,18 @@ is synced first, since the command may have changed the files it names.
   Git's filter is set up and read back by git itself, beside settings and
   attributes that were there before, and is known to the guard for the
   session that has it and no other. The output of a build and of a test
-  comes with the copy's lines.
+  comes with the copy's lines. A search runs with the pattern for copies,
+  and its lines are laid out by file, with the lines a declaration spans
+  and with lines after a match cut at its end. A long file opens as its
+  outline by either path, a part of it as the copy, and a file of short
+  functions as itself. A change that reached its file is confirmed.
 - `e2e`: builds the binary and runs it on a copy of this repository. It
   checks that every one of our files is mirrored without comments, that the
   minified copy builds, vets and passes its own unit tests in place of the
   originals, that edits travel both ways, and that short names make the
   mirror smaller and carry an edit back under the real name. It also runs
-  the hook command, checks that the plugin's files agree with each other,
+  the hook command, the outline of a long file and the layout of a search
+  with it, checks that the plugin's files agree with each other,
   and runs the fetcher script against a release folder on disk, with a
   right and a wrong checksum. And it starts a session with a file for its
   environment and has git, in a shell that ran that file, print a change:
@@ -917,7 +1013,9 @@ is synced first, since the command may have changed the files it names.
   another work tree.
 
 Not in the test suite: an agent. The plugin was run by hand in headless
-Claude Code sessions; README.md says on what.
+Claude Code sessions, and its hooks in sessions that fix real bugs;
+README.md says on what, and [bench/README.md](bench/README.md#real-sessions)
+what those took.
 
 The `ci` workflow runs the suite on every push, the unit tests in one job
 and `e2e` in another, and a third job that is too large for the suite: it
@@ -935,6 +1033,18 @@ mirrors it and builds Go from the mirror copies, every command included.
   session: that the shell commands of a session run what `CLAUDE_ENV_FILE`
   holds, that `SessionStart` says how the session came about (`source`),
   and that `PostToolUseFailure` can add to what the agent is shown.
+- **An agent still reads by guess inside a function.** A search says where
+  a declaration ends only for a match on its first line. For a match
+  further in, the agent asks for a window of lines, and a line of a copy
+  holds about twice the code: in the sessions with this version six such
+  reads were more than half of what was read.
+- **The outline was not read in a session.** In the sixteen sessions run
+  with it, no agent asked for a long file with no limit: told of outlines
+  and of matches numbered first..last, each went by search and by range.
+  What an agent makes of an outline is known from the tests only.
+- **A pattern is adapted for spaces only.** One that depends on a line
+  break, on indentation of a given width or on a comment finds in the
+  copies what is there: one statement to a line, and no comments.
 - **The shell guard sees the plain cases only.** A command that names a
   program and a source file is refused; a script that opens the file, a
   name held in a variable, `xargs`, or a copy read under another name is
