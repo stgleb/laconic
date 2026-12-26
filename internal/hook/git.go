@@ -9,6 +9,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/stgleb/laconic/internal/mirror"
 	"github.com/stgleb/laconic/plugin"
@@ -49,12 +50,24 @@ func Textconv(path string, out io.Writer) error {
 	return err
 }
 
-// The driver git is told to show source files with, and the files that say
-// the filter is on and for which files.
+// The driver git is told to show source files with, and the file that says
+// for which files.
 const driver = "laconic"
 
-func gitMarker(root string) string { return filepath.Join(root, mirror.Dir, "gitfilter") }
-func gitAttrs(root string) string  { return filepath.Join(root, mirror.Dir, "gitattributes") }
+func gitAttrs(root string) string { return filepath.Join(root, mirror.Dir, "gitattributes") }
+
+// gitMarker is the file that says that a session's shell commands find
+// laconic as git's filter. That is a matter of one session: the filter is
+// in the environment its start was given a file for. Another session in the
+// same repository may have none, and a session whose start went wrong has
+// none either; for them git prints the real text.
+func gitMarker(root, session string) string {
+	name := fileName(session)
+	if name == "" {
+		name = "_" // an event that does not say which session it is from
+	}
+	return filepath.Join(root, mirror.Dir, "filtered", name)
+}
 
 // driverName matches what git reports for a file that is to be shown by a
 // named driver, as against "set", "unset" and "unspecified".
@@ -62,16 +75,25 @@ var driverName = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]*$`)
 
 // gitFilter makes laconic the filter git shows the mirrored files through,
 // in the shell commands of the session that is starting. It reports whether
-// it did; the shell guard then lets diff, show, log -p and blame through.
+// it did; the shell guard then lets diff, show, log -p and blame through,
+// in that session.
 //
 // It needs the file Claude Code gives a hook for the session's environment,
 // and every mirrored file must come out as one git shows by a driver: a
 // repository whose own attributes take its source files for no text at all
 // is left as it is, and so are its git commands.
-func gitFilter(root string, r *mirror.Repo) bool {
-	on := setGitFilter(root, r)
+func gitFilter(root string, r *mirror.Repo, session string) bool {
+	marker := gitMarker(root, session)
+	on := setGitFilter(root, r) && os.MkdirAll(filepath.Dir(marker), 0o755) == nil && os.WriteFile(marker, nil, 0o644) == nil
 	if !on {
-		os.Remove(gitMarker(root))
+		os.Remove(marker)
+	}
+	// Sessions long over leave their files behind.
+	entries, _ := os.ReadDir(filepath.Dir(marker))
+	for _, e := range entries {
+		if info, err := e.Info(); err == nil && time.Since(info.ModTime()) > toldAge {
+			os.Remove(filepath.Join(filepath.Dir(marker), e.Name()))
+		}
 	}
 	return on
 }
@@ -150,7 +172,7 @@ func setGitFilter(root string, r *mirror.Repo) bool {
 			return false
 		}
 	}
-	return os.WriteFile(gitMarker(root), []byte(strings.Join(drivers, "\n")+"\n"), 0o644) == nil
+	return true
 }
 
 // userAttributes returns the attributes the user has set for all their

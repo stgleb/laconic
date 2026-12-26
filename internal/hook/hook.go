@@ -156,7 +156,7 @@ func sessionStart(root string, ev event) (any, error) {
 	}
 	shell := "Shell commands that would print or overwrite a source file (cat, sed, grep, git diff) are refused: " +
 		"use Read, Grep and Edit, and `git diff --stat` to see what changed."
-	if gitFilter(root, r) {
+	if gitFilter(root, r, ev.Session) {
 		shell = "Shell commands that would print or overwrite a source file (cat, sed, grep) are refused: " +
 			"use Read, Grep and Edit. `git diff`, `git show`, `git log -p` and `git blame` show the compact form."
 	}
