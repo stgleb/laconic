@@ -568,7 +568,10 @@ func (g *guard) git(args []string, saved bool) string {
 	// files that are not the repository's. A stash is shown without it.
 	compact := g.filtered && !has(rest, "--no-textconv", "--binary", "--no-index")
 	// A diff that is written to a file is a patch in the making, and one
-	// of compact text applies to no file.
+	// of compact text applies to no file. git can write the file itself.
+	saved = saved || slices.ContainsFunc(rest, func(arg string) bool {
+		return arg == "--output" || strings.HasPrefix(arg, "--output=")
+	})
 	patched := func() string {
 		if compact && saved && g.pathspecs(rest, true, false) != "" {
 			return patches
@@ -601,10 +604,23 @@ func (g *guard) git(args []string, saved bool) string {
 	return ""
 }
 
+// blob returns the file that a word names as a commit holds it, HEAD:a.go,
+// or as the index does, :a.go and :2:a.go. git prints such a file as it is.
+func blob(arg string) (file string, ok bool) {
+	rev, file, ok := strings.Cut(arg, ":")
+	if !ok || strings.HasPrefix(arg, "-") {
+		return "", false
+	}
+	if stage, rest, staged := strings.Cut(file, ":"); rev == "" && staged && len(stage) == 1 && '0' <= stage[0] && stage[0] <= '3' {
+		file = rest
+	}
+	return file, file != ""
+}
+
 // pathspecs checks the files a git command is limited to. With none, the
 // command covers every file; whole says whether that is to be refused.
 // compact says that the command shows source files through laconic's
-// filter: then only a file as a commit holds it, HEAD:a.go, is refused,
+// filter: then only a file as a commit or the index holds it is refused,
 // which git prints as it is.
 func (g *guard) pathspecs(args []string, whole, compact bool) string {
 	if compact {
@@ -612,8 +628,7 @@ func (g *guard) pathspecs(args []string, whole, compact bool) string {
 			if arg == "--" {
 				break
 			}
-			if rev, file, ok := strings.Cut(arg, ":"); ok && rev != "" && file != "" && !strings.HasPrefix(arg, "-") &&
-				g.repo.Handles(filepath.ToSlash(filepath.Clean(file))) {
+			if file, ok := blob(arg); ok && g.repo.Handles(filepath.ToSlash(filepath.Clean(file))) {
 				return g.reads(file)
 			}
 		}
@@ -628,8 +643,8 @@ func (g *guard) pathspecs(args []string, whole, compact bool) string {
 			if strings.HasPrefix(arg, "-") {
 				continue
 			}
-			if rev, file, ok := strings.Cut(arg, ":"); ok && rev != "" && file != "" {
-				// A file as a commit holds it.
+			if file, ok := blob(arg); ok {
+				// A file as a commit holds it, or the index.
 				if g.repo.Handles(filepath.ToSlash(filepath.Clean(file))) {
 					return g.reads(file)
 				}

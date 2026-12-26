@@ -570,6 +570,7 @@ func TestShellCommandsOnSourceFiles(t *testing.T) {
 		"git --no-pager diff",
 		"git show",
 		"git show HEAD:a.go",
+		"git cat-file -p :a.go",
 		"git log -p",
 		"git blame a.go",
 		"git grep F",

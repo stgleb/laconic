@@ -106,6 +106,9 @@ func TestGitCommandsThroughTheFilter(t *testing.T) {
 	}
 	for _, command := range []string{
 		"git show HEAD:a.go",
+		"git show :a.go",
+		"git show :0:x/b.go",
+		"git show HEAD~1 :./a.go",
 		"git diff --no-textconv",
 		"git diff --binary",
 		"git diff --no-index a.go x/b.go",
@@ -152,6 +155,8 @@ func TestACompactDiffIsNotWrittenToAFile(t *testing.T) {
 		"git show HEAD > last.diff",
 		"git log -p -2 > log.txt",
 		"cd . && git diff -- a.go >/tmp/a.patch 2>&1",
+		"git diff --output=change.patch",
+		"git show --output last.diff HEAD",
 	} {
 		answer := bash(command)
 		if answer == nil {
