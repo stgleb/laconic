@@ -309,13 +309,15 @@ test file was changed.
 
 - **Version 0.3.1 made no difference**: 1.0% fewer tokens, fewer in three
   of the eight and more in five.
-- **Version 0.4.0 took 11.6% fewer than no plugin**, and its trial 19.5%
-  fewer. The trial was the hooks of 0.3.1 with the changes of 0.4.0 made
-  by the command around them, and a shorter session note of its own.
+- **In this round version 0.4.0 took 11.6% fewer than no plugin**, and its
+  trial 19.5% fewer. The trial was the hooks of 0.3.1 with the changes of
+  0.4.0 made by the command around them, and a shorter session note of
+  its own.
 - **It is one run each**, and that is not much. The same session run twice
   differed by 7% to 57% in what it added. The two runs of 0.4.0 taken
   together are 15% below the other two; by how the eight bugs differ,
-  anything from 31% fewer to 1% more fits them.
+  anything from 31% fewer to 1% more fits them. The eight fixes were run
+  again for that reason: [three rounds](#three-rounds) has 5.2% fewer.
 
 In none of these sessions did the agent ask for a long file with no limit,
 so none was given an outline. The four fixes in the longest files, whose
@@ -339,6 +341,80 @@ a page, and went on from there. With it the agent was given the outline,
 copy by the lines the outline names, and made its change in the copy.
 That is 34.5% fewer tokens over the four and fewer in each, by 4% to 52%;
 it is four pairs of single runs, of sessions that were told what to open.
+
+### Three rounds
+
+One round is not a measurement: the same session run twice differs by more
+than the plugin saves. The eight fixes were run twice more on each side,
+with release v0.4.0 as the plugin's launcher fetches it. With the round
+above, that is three runs of every fix with version 0.4.0 and three
+without.
+
+| Fix | Without, three runs | Mean | With 0.4.0, three runs | Mean | With it |
+| --- | --- | --- | --- | --- | --- |
+| jwt | 8,186, 11,117, 9,902 | 9,735 | 8,798, 8,510, 10,700 | 9,336 | 4% fewer |
+| xpath | 41,555, 24,984, 28,114 | 31,551 | 31,161, 26,015, 26,282 | 27,819 | 12% fewer |
+| etree | 10,916, 13,095, 14,451 | 12,821 | 9,521, 10,378, 14,151 | 11,350 | 11% fewer |
+| env | 11,499, 12,215, 12,152 | 11,955 | 12,963, 13,553, 14,368 | 13,628 | 14% more |
+| jsonparser | 25,622, 26,806, 26,820 | 26,416 | 20,925, 21,058, 17,931 | 19,971 | 24% fewer |
+| anko | 26,726, 19,714, 12,883 | 19,774 | 19,062, 14,352, 22,790 | 18,735 | 5% fewer |
+| expr | 24,035, 18,442, 25,719 | 22,732 | 21,096, 25,942, 19,644 | 22,227 | 2% fewer |
+| mapstructure | 20,915, 19,308, 16,503 | 18,909 | 26,208, 19,759, 22,276 | 22,748 | 20% more |
+| All eight | 169,454, 145,681, 146,544 | 153,893 | 149,734, 139,567, 148,142 | 145,814 | 5.2% fewer |
+
+All 48 sessions fixed their bug, in 230 tool calls without the plugin and
+224 with it. With the plugin the eight sessions added 5.2% fewer tokens:
+11.6% fewer in the first round, 4.2% fewer in the second, 1.1% more in the
+third. By how the fixes differ, anything from 19% fewer to 8% more fits
+the three rounds. These sessions do not show a saving to be there.
+
+How the sessions read and searched, in the three rounds of each side:
+
+| | Without | With 0.4.0 |
+| --- | --- | --- |
+| Reads | 59 | 60 |
+| Of a whole file | 18 | 14 |
+| Of a whole file of more than 600 lines | 3 | 0 |
+| Answered with an outline | | 0 |
+| Of a part | 41, of 144 lines | 46, of 116 lines of a copy |
+| Searches | 49, returning 3,009 lines | 42, returning 2,111 lines |
+| What reads returned, `o200k_base` | 104,354 | 75,258 |
+| What searches returned | 53,158 | 34,389 |
+| Tests, git, edits and notes | 26,781 | 35,064 |
+
+- **The first round's lead was three reads.** In it three sessions without
+  the plugin read a long file whole, 28,000 characters each. In the two
+  rounds after it no session did, on either side, and no session with the
+  plugin ever asked for a long file whole: not one outline was served.
+- **A read of a part costs more with the plugin.** An agent asks for a part
+  as a count of lines. It asked for fewer of a copy, 116 for 144, and 116
+  lines of a copy hold what about 216 lines of the file hold. By Claude's
+  count of the three files below, a line of a copy is 19.9 tokens and a
+  line of a file 13.5: a read of a part is about 2,300 tokens with the
+  plugin and 1,940 without. In one session the agent read 400 lines of a
+  copy, half the file, where the session without the plugin read the 130
+  lines around the function.
+- **Searches cost a third less**, in fewer lines and with a file named
+  once.
+- **What the plugin says costs a third more** in the rest: its note at the
+  start of a session, and a line after every edit, 70 of them here.
+
+`o200k_base` has the tool output of these sessions a fifth smaller with
+the plugin, 144,711 tokens for 184,293. Claude's own count of what the
+sessions added has it a twentieth smaller, because Claude counts a copy
+at more tokens for the same text than `o200k_base` does, and because a
+third of what a session adds is the model's own writing.
+
+A less dense copy was tried after that: the file without its comments and
+blank lines, on the lines of the source, so that a window of lines holds
+what it holds in the file. In two rounds, all sixteen sessions fixing
+their bug, the eight added 147,865 and 147,015 tokens: as many as with
+the compact copies. The agent read more lines when a line held less,
+2,266 in parts per round, where it read 1,774 of a compact copy and 1,962
+without the plugin; in characters that is 68,000, 66,000 and 61,000. What
+an agent reads at a time is so much text, whatever the text holds. A
+denser copy gives it more code for that, not fewer tokens, and a lighter
+one gives it less code. The compact layout was kept.
 
 Why the copies alone saved nothing, from what the sessions without the
 plugin and with 0.3.1 called for and got:
@@ -388,9 +464,11 @@ copies a third smaller where Claude has them a fifth smaller.
 What version 0.4.0 changes is therefore not the copies. It tells the agent
 where a declaration ends, so that it reads that and not a window; it
 returns a search by file; it lets a pattern find the copy; and it says
-less. With it the reads returned no more code than without the plugin, as
-much in the trial and a fifth less as built, where 0.3.1 returned 15%
-more.
+less. In the first round the reads with it returned no more code than
+without the plugin, as much in the trial and a fifth less as built, where
+0.3.1 returned 15% more. Over three rounds that is not what was seen: a
+read of a part is still a window of lines, and a line of a copy holds
+twice the code.
 
 ## Go's own tree
 

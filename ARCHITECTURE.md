@@ -1038,9 +1038,10 @@ mirrors it and builds Go from the mirror copies, every command included.
   further in, the agent asks for a window of lines, and a line of a copy
   holds about twice the code: in the sessions with this version six such
   reads were more than half of what was read.
-- **An agent seldom asks for an outline.** In the sixteen sessions run
-  with it, no agent asked for a long file with no limit: told of outlines
-  and of matches numbered first..last, each went by search and by range.
+- **An agent seldom asks for an outline.** In the 32 sessions of bug fixes
+  run with it or its trial, no agent asked for a long file with no limit:
+  told of outlines and of matches numbered first..last, each went by
+  search and by range.
   In four more that were told to open a long file first, each read the
   outline, then the lines it needed, and made its fix. What outlines save
   in sessions that are told nothing is not known.
