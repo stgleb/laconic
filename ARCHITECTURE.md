@@ -317,8 +317,12 @@ is left as it is. The steps below then see real names only.
    itself, since written after it, it would become part of it. A comment
    typed right above a token joins the hidden comment already above that
    token, with no blank line between.
-9. The result must format (first case) or scan and parse (second case), or
-   Merge fails and the edit is rejected.
+9. The result must format (first case) or scan (second case), and in both
+   it must parse as a Go file if the original did, or Merge fails and the
+   edit is rejected. gofmt does not see to the second: `go/format` takes a
+   list of declarations or of statements for source as well, and no text
+   at all. A copy that was emptied, or lost its package clause, used to
+   empty its original, or leave it no Go file.
 10. With names in the table, the declarations of the result are compared
    with those of the original (`taken`). A name that has a short form may
    not be declared as something it was not: a second time at package level,

@@ -106,6 +106,31 @@ func TestSyncAndVerify(t *testing.T) {
 	}
 }
 
+// A copy can come to nothing: a write that was cut short, a tool that
+// failed half way. That is no edit to carry over. The original stays as it
+// is, and the copy is made again from it.
+func TestSyncLeavesTheOriginalWhenItsCopyIsEmptied(t *testing.T) {
+	root := t.TempDir()
+	write(t, root, "a.go", clean)
+	r, _ := Open(root, true)
+	r.Sync()
+	copy := read(t, r.MirrorPath("a.go"))
+
+	os.WriteFile(r.MirrorPath("a.go"), nil, 0o644)
+	if _, err := r.Sync(); err != nil {
+		t.Fatal(err)
+	}
+	if got := read(t, filepath.Join(root, "a.go")); got != clean {
+		t.Errorf("the original after its copy was emptied: %q", got)
+	}
+	if len(r.Warnings) != 1 || r.Rejected["a.go"] == "" {
+		t.Errorf("warnings %v, rejected %v", r.Warnings, r.Rejected)
+	}
+	if got := read(t, r.MirrorPath("a.go")); got != copy || len(r.Verify()) != 0 {
+		t.Errorf("the copy was not made again: %q, %v", got, r.Verify())
+	}
+}
+
 func TestSyncMergesEditedMirror(t *testing.T) {
 	root := t.TempDir()
 	write(t, root, "a.go", clean)
