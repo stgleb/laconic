@@ -266,10 +266,10 @@ func TestMergeUnformattedOriginal(t *testing.T) {
 	if !strings.Contains(min, "x:=1\n") {
 		t.Fatalf("copy = %q", min)
 	}
-	want := "package p\n\n  // F is odd.\n  func F( ) int {\n      x := 1   // one\n      x++\n      for i:=0;i<3;i++{x+=i}\n      return x\n  }\n"
+	want := "package p\n\n  // F is odd.\n  func F( ) int {\n      x := 1   // one\n\tx++\n\tfor i := 0; i < 3; i++ {\n\t\tx += i\n\t}\n      return x\n  }\n"
 	// New statements, typed a line each as the copy has them, or with
-	// semicolons: either way they get lines of their own in the original,
-	// at the indentation in force.
+	// semicolons: either way they come out as gofmt lays them out, tabs
+	// and all, and the lines around them stay as odd as they were.
 	for _, typed := range []string{"x:=1\nx++\nfor i:=0;i<3;i++{x+=i}\n", "x:=1;x++;for i:=0;i<3;i++{x+=i};"} {
 		edited := strings.Replace(min, "x:=1\n", typed, 1)
 		got, err := p.Merge([]byte(base), []byte(edited), nil)
@@ -383,6 +383,9 @@ func TestStdlib(t *testing.T) {
 				if again, _, err := p.Minify(src, table, opt); err != nil || !bytes.Equal(again, min) {
 					t.Errorf("%s: a second copy differs from the first (%v)", path, err)
 				}
+			}
+			if !opt.ShortNames && (files%21 == 0 || testing.Short() && files%3 == 0) {
+				oddEdits(t, path, src)
 			}
 			return nil
 		})
