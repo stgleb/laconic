@@ -137,20 +137,26 @@ Measured so far:
   made between July and December 2026, each given to Sonnet 5.6 as the
   code before the fix and the tests of the fix, through a stand-in for
   Claude Code's tools that runs the plugin's hooks. Every session fixed
-  its bug. What the eight sessions added to their context: 169,454 tokens
-  without the plugin, 167,781 with version 0.3.1, and 149,734 with version
-  0.4.0, which is 11.6% fewer; a trial of 0.4.0 before it was built came
-  to 136,466. Version 0.3.1 saved nothing because the agent read more
-  code through it, in windows of lines that hold twice as much; because
-  its searches cost what they did before; and because the plugin's own
-  notes and the agent's checks of its edits came on top. Version 0.4.0
-  says where a declaration begins and ends, lays a search out by file,
-  and says less. These are single runs, and the same session run twice
-  differed by 7% to 57%: the direction is plain, the size is not. No
-  agent of those asked for a long file whole. Four of the fixes were run
-  again with the agent told to open the long file first: 114,064 tokens
-  without the plugin and 74,714 with version 0.4.0, 34.5% fewer, the
-  agent reading the outline and then the lines it needed.
+  its bug. Version 0.3.1 saved nothing: the eight sessions added 167,781
+  tokens to their context with it and 169,454 without. The agent read
+  more code through it, in windows of lines that hold twice as much; its
+  searches cost what they did before; and the plugin's own notes and the
+  agent's checks of its edits came on top. Version 0.4.0 says where a
+  declaration begins and ends, lays a search out by file, and says less.
+  Run three times with it and three times without, twice of those with
+  the release as an install fetches it, the eight sessions added 145,814
+  tokens with it and 153,893 without: 5.2% fewer, and by how the runs
+  differ anything from 19% fewer to 8% more. The rounds had 11.6% fewer,
+  4.2% fewer and 1.1% more: these sessions do not show a saving to be
+  there. Searches returned a third less. A read of a part costs more than
+  without the plugin, because an agent asks for it as a count of lines
+  and a line of a copy holds twice the code. And the outline, which saves
+  most, was not asked for once: no agent opened a long file whole. Told
+  to open the long file first, in four of the fixes, the agent read the
+  outline and then the lines it needed: 74,714 tokens where the sessions
+  without the plugin added 114,064, 34.5% fewer. A less dense copy, on
+  the lines of the source, was tried in two rounds and did no better:
+  the agent read more lines of it.
   [bench/README.md](bench/README.md#real-sessions) has the method and the
   numbers.
 
@@ -411,10 +417,11 @@ LACONIC_BIN=/tmp/laconic claude --plugin-dir ./claude
   was tried by sending its hooks the events Claude Code documents, and
   git, gofmt and ripgrep were run for real on what the hooks set up.
   Versions 0.3.1 and 0.4.0 then ran in sessions that fix real bugs, eight
-  each and eight more with a trial of 0.4.0, with Sonnet 5.6 working
-  through a stand-in for Claude Code's tools that sends every call to the
-  hooks and applies what they answer; every session fixed its bug, with
-  no call refused and no edit lost. What 0.4.0 adds (a long file as its
+  with 0.3.1, eight with a trial of 0.4.0 and twenty-four with 0.4.0,
+  sixteen of them with the release as the plugin's launcher fetches it,
+  with Sonnet 5.6 working through a stand-in for Claude Code's tools that
+  sends every call to the hooks and applies what they answer; every
+  session fixed its bug, with no call refused and no edit lost. What 0.4.0 adds (a long file as its
   outline, a search laid out by file with the lines a declaration spans,
   a pattern made for the copies) has been run that way only, and not in
   Claude Code itself. None of those sessions asked for a long file with
