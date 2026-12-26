@@ -158,7 +158,8 @@ func sessionStart(root string, ev event) (any, error) {
 		"use Read, Grep and Edit, and `git diff --stat` to see what changed."
 	if gitFilter(root, r, ev.Session) {
 		shell = "Shell commands that would print or overwrite a source file (cat, sed, grep) are refused: " +
-			"use Read, Grep and Edit. `git diff`, `git show`, `git log -p` and `git blame` show the compact form."
+			"use Read, Grep and Edit. `git diff`, `git show`, `git log -p` and `git blame` show the compact form, " +
+			"so a change to a comment does not show there."
 	}
 	return specific("SessionStart", map[string]any{"additionalContext": "laconic: source files of this repository are served in compact form: " +
 		"no comments or indentation, one statement to a line. Read and Grep show that form, and their line numbers are its own. " +
