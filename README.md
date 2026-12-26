@@ -614,7 +614,7 @@ things that must agree: `version` in `claude/.claude-plugin/plugin.json`,
    `laconic_<os>_<arch>` for Linux and macOS on amd64 and arm64, and
    publishes nothing.
 3. Publish. On GitHub: Actions, `release`, Run workflow, on `main`. Or
-   push the tag: `git tag v0.3.1 && git push origin v0.3.1`. Either way
+   push the tag: `git tag v0.4.0 && git push origin v0.4.0`. Either way
    the same build is published with `checksums.txt` as the GitHub release
    `v<version>`, and the tag is made if it is not there. A version that is
    released already is refused.
