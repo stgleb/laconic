@@ -96,6 +96,13 @@ func tool(name string, input map[string]any) map[string]any {
 	return map[string]any{"tool_name": name, "tool_input": input}
 }
 
+// went reports whether the answer after an Edit or a Write is the word that
+// the change is in the file named, and nothing else.
+func went(answer map[string]any, name string) bool {
+	s, _ := answer["hookSpecificOutput"].(map[string]any)
+	return len(answer) == 1 && len(s) == 2 && s["additionalContext"] == "laconic: "+name+" is updated."
+}
+
 func TestSessionStartSetsUpTheMirror(t *testing.T) {
 	root := repo(t, map[string]string{"a.go": src})
 	s := part(t, run(t, "session-start", map[string]any{"cwd": root}))
@@ -113,6 +120,18 @@ func TestSessionStartSetsUpTheMirror(t *testing.T) {
 	// of an Edit by it.
 	if !strings.Contains(note, "one statement to a line") || strings.Contains(note, "several statements") {
 		t.Errorf("the note does not describe the copies as they are: %q", note)
+	}
+	// It says how to read no more than is needed: by the lines a search
+	// and an outline give. An agent that was not told read windows of 200
+	// lines and whole files, as it does where lines hold half the code.
+	for _, part := range []string{"outline", "first..last", "offset and limit", copyPath(root, "<same relative path>"), "new file at its normal path"} {
+		if !strings.Contains(note, part) {
+			t.Errorf("the note does not say %q: %q", part, note)
+		}
+	}
+	// Every session pays for this note: it is kept short.
+	if n := len(note) - len(root); n > 800 {
+		t.Errorf("the note is %d characters without the path", n)
 	}
 }
 
@@ -147,7 +166,7 @@ func TestReadIsPointedAtTheMirrorCopy(t *testing.T) {
 	// each Read says where the copy is, in a line. It also says that the
 	// copy is read by now: an agent that was not told read it again by
 	// its own path before the Edit, and paid for the file twice.
-	if note, _ := s["additionalContext"].(string); !strings.Contains(note, mirror) || !strings.Contains(note, "no other Read") || len(note) > len(mirror)+len("x/a.go")+80 {
+	if note, _ := s["additionalContext"].(string); !strings.Contains(note, mirror) || !strings.Contains(note, "no other Read") || len(note) > len(mirror)+60 {
 		t.Errorf("note = %q", note)
 	}
 	if _, decided := s["permissionDecision"]; decided {
@@ -357,7 +376,7 @@ func TestEditReachesTheOriginalWhicheverFileIsNamed(t *testing.T) {
 	run(t, "session-start", map[string]any{"cwd": root})
 	mirror := copyPath(root, "a.go")
 	write(t, mirror, strings.Replace(compact, "return 1", "return 4", 1))
-	if answer := run(t, "post-tool-use", tool("Edit", map[string]any{"file_path": filepath.Join(root, "a.go")})); answer != nil {
+	if answer := run(t, "post-tool-use", tool("Edit", map[string]any{"file_path": filepath.Join(root, "a.go")})); !went(answer, "a.go") {
 		t.Errorf("answer = %v", answer)
 	}
 	if got := read(t, filepath.Join(root, "a.go")); !strings.Contains(got, "return 4 // one") {
@@ -378,7 +397,7 @@ func TestWriteOverACopyKeepsTheComments(t *testing.T) {
 	run(t, "session-start", map[string]any{"cwd": root})
 	mirror := copyPath(root, "a.go")
 	write(t, mirror, "package a\n\nfunc F() int {\n\treturn 5\n}\n\nfunc G() int { return 6 }\n")
-	if answer := run(t, "post-tool-use", tool("Write", map[string]any{"file_path": mirror})); answer != nil {
+	if answer := run(t, "post-tool-use", tool("Write", map[string]any{"file_path": mirror})); !went(answer, "a.go") {
 		t.Errorf("answer = %v", answer)
 	}
 	got := read(t, filepath.Join(root, "a.go"))
@@ -427,7 +446,7 @@ func TestAnEditOfAFileGofmtWouldChangeIsLaidOut(t *testing.T) {
 		t.Fatalf("copy = %q", copy)
 	}
 	write(t, mirror, strings.Replace(read(t, mirror), head, head+"n:=0\nfor i:=0;i<3;i++{\nn+=i}\n_=n\n", 1)) // what the Edit tool did
-	if answer := run(t, "post-tool-use", tool("Edit", map[string]any{"file_path": mirror})); answer != nil {
+	if answer := run(t, "post-tool-use", tool("Edit", map[string]any{"file_path": mirror})); !went(answer, "a.go") {
 		t.Errorf("answer = %v", answer)
 	}
 	want := strings.Replace(old, "func f(a int) int {\n", "func f(a int) int {\n\tn := 0\n\tfor i := 0; i < 3; i++ {\n\t\tn += i\n\t}\n\t_ = n\n", 1)
@@ -444,7 +463,7 @@ func TestEditedCopyStaysAsWrittenForTheSession(t *testing.T) {
 	mirror := copyPath(root, "a.go")
 	edited := "package a\nfunc F() int {\n\tx := 1 // set\n\treturn x\n}\n"
 	write(t, mirror, edited) // what the Edit tool did
-	if answer := run(t, "post-tool-use", tool("Edit", map[string]any{"file_path": mirror})); answer != nil {
+	if answer := run(t, "post-tool-use", tool("Edit", map[string]any{"file_path": mirror})); !went(answer, "a.go") {
 		t.Errorf("answer = %v", answer)
 	}
 	if got := read(t, filepath.Join(root, "a.go")); !strings.Contains(got, "x := 1 // set") || !strings.Contains(got, "// F returns one.") {
@@ -464,6 +483,26 @@ func TestEditedCopyStaysAsWrittenForTheSession(t *testing.T) {
 	}
 }
 
+// A change that reached the real file is confirmed in a few words. Without
+// them seven sessions in eight ran git diff to see whether the change they
+// made in a copy was in the file.
+func TestAChangeThatWentThroughIsConfirmed(t *testing.T) {
+	root := repo(t, map[string]string{"x/a.go": src})
+	run(t, "session-start", map[string]any{"cwd": root})
+	path, mirror := filepath.Join(root, "x/a.go"), copyPath(root, "x/a.go")
+	for i, named := range []string{mirror, path} {
+		write(t, mirror, strings.Replace(read(t, mirror), "return", fmt.Sprintf("_=%d\nreturn", i), 1))
+		s := part(t, run(t, "post-tool-use", tool("Edit", map[string]any{"file_path": named})))
+		if note, _ := s["additionalContext"].(string); note != "laconic: x/a.go is updated." || !strings.Contains(read(t, path), fmt.Sprintf("_ = %d", i)) {
+			t.Errorf("Edit of %s: note %q, file %q", named, note, read(t, path))
+		}
+	}
+	// Nothing changed, nothing to confirm.
+	if answer := run(t, "post-tool-use", tool("Edit", map[string]any{"file_path": mirror})); answer != nil {
+		t.Errorf("an Edit that changed nothing: answer %v", answer)
+	}
+}
+
 func TestEditOfTheCopyReachesTheOriginal(t *testing.T) {
 	root := repo(t, map[string]string{"a.go": src})
 	run(t, "session-start", map[string]any{"cwd": root})
@@ -471,7 +510,7 @@ func TestEditOfTheCopyReachesTheOriginal(t *testing.T) {
 	write(t, mirror, strings.Replace(compact, "return 1", "return 1+1", 1)) // what the Edit tool did
 	// Nothing is said about an edit that went through: the agent is told
 	// when one did not.
-	if answer := run(t, "post-tool-use", tool("Edit", map[string]any{"file_path": mirror})); answer != nil {
+	if answer := run(t, "post-tool-use", tool("Edit", map[string]any{"file_path": mirror})); !went(answer, "a.go") {
 		t.Errorf("answer = %v", answer)
 	}
 	if want := strings.Replace(src, "return 1 // one", "return 1 + 1 // one", 1); read(t, filepath.Join(root, "a.go")) != want {
@@ -919,7 +958,7 @@ func TestNewFileIsEditedAsWritten(t *testing.T) {
 	}
 	write(t, mirror, strings.Replace(text, "return 7 // seven", "return 8 // eight", 1))
 	edit["file_path"] = mirror
-	if answer := run(t, "post-tool-use", tool("Edit", edit)); answer != nil {
+	if answer := run(t, "post-tool-use", tool("Edit", edit)); !went(answer, "b.go") {
 		t.Errorf("after the Edit: %v", answer)
 	}
 	if got := read(t, path); got != strings.Replace(text, "return 7 // seven", "return 8 // eight", 1) {
@@ -1012,7 +1051,9 @@ func TestCopiesStayAsWrittenWhileAConversationGoesOn(t *testing.T) {
 	edit := func() {
 		t.Helper()
 		write(t, mirror, edited) // what the Edit tool did
-		if answer := run(t, "post-tool-use", tool("Edit", map[string]any{"file_path": mirror})); answer != nil {
+		// It is a word that the file has the change, or nothing where
+		// the copy held this text already.
+		if answer := run(t, "post-tool-use", tool("Edit", map[string]any{"file_path": mirror})); answer != nil && !went(answer, "a.go") {
 			t.Fatalf("answer = %v", answer)
 		}
 	}
@@ -1059,7 +1100,7 @@ func TestEditOfTheCopySyncsFirst(t *testing.T) {
 		t.Fatalf("the copy was not brought up to date: %q", got)
 	}
 	write(t, mirror, strings.Replace(read(t, mirror), "return 1", "return 3", 1)) // what the Edit tool does
-	if answer := run(t, "post-tool-use", tool("Edit", edit)); answer != nil {
+	if answer := run(t, "post-tool-use", tool("Edit", edit)); !went(answer, "a.go") {
 		t.Errorf("after the Edit: %v", answer)
 	}
 	if got := read(t, path); got != strings.Replace(added, "return 1 // one", "return 3 // one", 1) {
