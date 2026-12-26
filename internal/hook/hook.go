@@ -163,8 +163,14 @@ func sessionStart(root string, ev event) (any, error) {
 		shell = "cat, sed and grep on source files are refused: use Read and Grep. " +
 			"`git diff`, `git show`, `git log -p` and `git blame` show the compact form, so a change to a comment does not show there."
 	}
-	return specific("SessionStart", map[string]any{"additionalContext": "laconic: source files are served compact: " +
-		"no comments or indentation, one statement to a line, with the compact file's line numbers. " +
+	// What a copy looks like: an agent writes the text of an Edit by it.
+	served := "laconic: source files are served compact: " +
+		"no comments or indentation, one statement to a line, with the compact file's line numbers. "
+	if r.Options.KeepLines {
+		served = "laconic: source files are served without their comments and blank lines, with that copy's line numbers. "
+		shell = strings.Replace(shell, "show the compact form", "show the same form", 1)
+	}
+	return specific("SessionStart", map[string]any{"additionalContext": served +
 		"A long file opens as an outline, and a search match that begins a declaration is numbered first..last: " +
 		"Read just those lines, with offset and limit. " +
 		"To change a file, Edit or Write its copy, " + mirrorDir(root) + "/<same relative path>" + mirror.CopyExt + ": " +

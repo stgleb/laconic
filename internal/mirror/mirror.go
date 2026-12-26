@@ -41,6 +41,11 @@ type Config struct {
 	Plugins []string `json:"plugins"`
 	// ShortNames turns on shorter identifiers in mirror copies.
 	ShortNames bool `json:"shortNames,omitempty"`
+	// KeepLines makes a mirror copy the file without its comments and
+	// blank lines, on the lines of the source. LACONIC_KEEP_LINES=1 in the
+	// environment asks for the same where there is no laconic.json to say
+	// so, as in a session that the plugin's hooks set up.
+	KeepLines bool `json:"keepLines,omitempty"`
 }
 
 // Entry is what is known about one source file.
@@ -132,7 +137,7 @@ func open(root string, create, anyway bool) (*Repo, error) {
 		}
 		cfg.Plugins = plugin.Names()
 	}
-	r.Options = plugin.Options{ShortNames: cfg.ShortNames}
+	r.Options = plugin.Options{ShortNames: cfg.ShortNames, KeepLines: cfg.KeepLines || os.Getenv("LACONIC_KEEP_LINES") == "1"}
 	for _, name := range cfg.Plugins {
 		p, ok := plugin.Get(name)
 		if !ok {

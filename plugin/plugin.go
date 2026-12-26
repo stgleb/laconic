@@ -13,6 +13,12 @@ type Options struct {
 	// ShortNames asks for identifiers to be written in a shorter form, the
 	// most used ones shortest.
 	ShortNames bool
+	// KeepLines asks for copies that keep the lines of the source, with
+	// their indentation and spacing: a copy is then the file without its
+	// comments and blank lines. An agent asks for a part of a file as a
+	// count of lines, and a line of such a copy holds what a line of the
+	// file holds.
+	KeepLines bool
 }
 
 // Plugin minifies source files of one language and restores them.

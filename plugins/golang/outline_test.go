@@ -197,7 +197,7 @@ func outlineHolds(t *testing.T, path string, min []byte) {
 		if !d.Inner {
 			outer = d
 			head := strings.TrimSuffix(d.Head, "…")
-			if strings.HasPrefix(head, "func") && !strings.Contains(strings.Join(lines[d.First-1:d.Last], ""), head) {
+			if strings.HasPrefix(head, "func") && !strings.Contains(oneLine(strings.Join(lines[d.First-1:d.Last], "\n")), head) {
 				t.Errorf("%s: the lines %d to %d do not hold the heading %q", path, d.First, d.Last, d.Head)
 				return
 			}

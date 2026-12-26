@@ -332,7 +332,7 @@ func TestStdlib(t *testing.T) {
 	if testing.Short() {
 		root = filepath.Join(root, "net")
 	}
-	for _, opt := range []plugin.Options{{}, {ShortNames: true}} {
+	for _, opt := range []plugin.Options{{}, {ShortNames: true}, {KeepLines: true}} {
 		var files, skipped, shortened int
 		var in, out, tables int64
 		filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
@@ -385,7 +385,7 @@ func TestStdlib(t *testing.T) {
 					t.Errorf("%s: a second copy differs from the first (%v)", path, err)
 				}
 			}
-			if !opt.ShortNames && (files%21 == 0 || testing.Short() && files%3 == 0) {
+			if !opt.ShortNames && !opt.KeepLines && (files%21 == 0 || testing.Short() && files%3 == 0) {
 				oddEdits(t, path, src)
 			}
 			return nil
@@ -393,8 +393,8 @@ func TestStdlib(t *testing.T) {
 		if files == 0 {
 			t.Skip("no Go sources found")
 		}
-		t.Logf("short names %v: %d files (%d do not scan), %d -> %d bytes (-%.1f%%), tables %d bytes, %d names shortened",
-			opt.ShortNames, files, skipped, in, out, 100*float64(in-out)/float64(in), tables, shortened)
+		t.Logf("%+v: %d files (%d do not scan), %d -> %d bytes (-%.1f%%), tables %d bytes, %d names shortened",
+			opt, files, skipped, in, out, 100*float64(in-out)/float64(in), tables, shortened)
 	}
 }
 

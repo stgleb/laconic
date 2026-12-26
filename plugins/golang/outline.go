@@ -38,7 +38,7 @@ func (Plugin) Outline(min []byte) ([]plugin.Decl, error) {
 	line := func(p token.Pos) int { return at(p).Line }
 	// text is the source between two places, on one line.
 	text := func(from, to token.Pos) string {
-		return short(strings.ReplaceAll(string(min[at(from).Offset:at(to).Offset]), "\n", ""))
+		return short(oneLine(string(min[at(from).Offset:at(to).Offset])))
 	}
 	lines := strings.Split(string(min), "\n")
 	var out []plugin.Decl
@@ -122,6 +122,18 @@ func (Plugin) Outline(min []byte) ([]plugin.Decl, error) {
 		}
 	}
 	return out, nil
+}
+
+// oneLine joins the lines of a heading. A line that is indented, as a copy
+// that keeps the source's lines has them, is set off by a space.
+func oneLine(s string) string {
+	parts := strings.Split(s, "\n")
+	for i, part := range parts[1:] {
+		if trimmed := strings.TrimLeft(part, " \t"); len(trimmed) < len(part) {
+			parts[i+1] = " " + trimmed
+		}
+	}
+	return strings.Join(parts, "")
 }
 
 // short cuts a heading that is too long, at the end of a character.

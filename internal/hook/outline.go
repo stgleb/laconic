@@ -25,9 +25,14 @@ import (
 // The outline is a file of its own, under .laconic/outline, because a Read
 // can be pointed at another file and not be given other text.
 
-// outlineOver is the number of lines above which a copy is long. Below it
-// a whole Read costs about what an outline and a second Read would.
-const outlineOver = 300
+// outlineOver is the number of lines above which a compact copy is long.
+// Below it a whole Read costs about what an outline and a second Read would.
+// A copy that keeps the source's lines has about half as many lines again
+// for the same code, and is long from outlineOverKept on.
+const (
+	outlineOver     = 300
+	outlineOverKept = 450
+)
 
 func outlinePath(root, rel string) string {
 	return filepath.Join(root, mirror.Dir, "outline", filepath.FromSlash(rel)) + ".txt"
@@ -50,8 +55,11 @@ func outline(root string, r *mirror.Repo, ev event, rel string) (path, note stri
 	o, ok := p.(plugin.Outliner)
 	copy := r.MirrorPath(rel)
 	min, err := os.ReadFile(copy)
-	lines := bytes.Count(min, []byte("\n"))
-	if !ok || err != nil || lines <= outlineOver {
+	lines, over := bytes.Count(min, []byte("\n")), outlineOver
+	if r.Options.KeepLines {
+		over = outlineOverKept
+	}
+	if !ok || err != nil || lines <= over {
 		return "", ""
 	}
 	decls, err := o.Outline(min)

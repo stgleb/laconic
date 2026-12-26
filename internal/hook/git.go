@@ -50,9 +50,15 @@ func Textconv(root, path string, out io.Writer) error {
 		_, err = out.Write(src)
 		return err
 	}
+	// The layout is the one the copies have: what git shows is what a Read
+	// of the file shows.
+	var opt plugin.Options
+	if r, _ := mirror.OpenDefault(root); r != nil {
+		opt = plugin.Options{KeepLines: r.Options.KeepLines}
+	}
 	for _, name := range plugin.Names() {
 		if p, _ := plugin.Get(name); p.Match(filepath.ToSlash(path)) {
-			if min, _, err := p.Minify(src, nil, plugin.Options{}); err == nil {
+			if min, _, err := p.Minify(src, nil, opt); err == nil {
 				src = min
 			}
 			break

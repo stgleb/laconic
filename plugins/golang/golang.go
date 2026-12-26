@@ -269,6 +269,9 @@ func (Plugin) Minify(src, prev []byte, opt plugin.Options) (min, table []byte, e
 		case needSpace(wrote[i-1].text, w.text):
 			sep = " "
 		}
+		if opt.KeepLines && i > 0 {
+			sep = written(sep, gap, out[line:])
+		}
 		put(sep, gap)
 		switch {
 		case w.text != t.text:
@@ -306,6 +309,36 @@ func (Plugin) Minify(src, prev []byte, opt plugin.Options) (min, table []byte, e
 		pairs = short.list
 	}
 	return out, plugin.EncodeTable(splices, pairs), nil
+}
+
+// written is what stands before a token in a copy that keeps the lines of
+// the source. sep is what a compact copy has there, gap what the source
+// has, and last the line the copy is on.
+//
+// A token that starts a line of the source starts one of the copy, indented
+// as it was; the comments and blank lines above it are gone. On a line, the
+// spacing is the source's. Where a compact copy breaks a line that the
+// source does not, after a comma on a very long line, the copy does too,
+// and goes on at the line's indentation.
+func written(sep string, gap, last []byte) string {
+	indent := func(line []byte) string {
+		return string(line[:len(line)-len(bytes.TrimLeft(line, " \t"))])
+	}
+	if nl := bytes.LastIndexByte(gap, '\n'); nl >= 0 {
+		if !strings.HasSuffix(sep, "\n") {
+			sep = "\n"
+		}
+		return sep + indent(gap[nl+1:])
+	}
+	switch {
+	case strings.Contains(sep, "\n"):
+		return sep + indent(last)
+	case len(bytes.Trim(gap, " \t")) == 0:
+		return string(gap)
+	case sep == "" && bytes.ContainsAny(gap, " \t"):
+		return " " // a comment stood here, with space around it
+	}
+	return sep
 }
 
 // Retable returns the table that turns min, a copy as an agent left it,
