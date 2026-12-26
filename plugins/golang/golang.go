@@ -32,6 +32,9 @@ func (Plugin) Name() string { return "go" }
 
 func (Plugin) Match(rel string) bool { return strings.HasSuffix(rel, ".go") }
 
+// Patterns says the same as Match, to a tool that takes patterns.
+func (Plugin) Patterns() []string { return []string{"*.go"} }
+
 func (Plugin) Restore(min, table []byte) ([]byte, error) { return plugin.ApplyTable(min, table) }
 
 // Format lays src out as gofmt does.

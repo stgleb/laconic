@@ -33,6 +33,7 @@ func repo(t *testing.T, files map[string]string) string {
 	}
 	t.Setenv("CLAUDE_PROJECT_DIR", root)
 	t.Setenv("LACONIC_OFF", "")
+	t.Setenv("CLAUDE_ENV_FILE", "") // a test that wants git set up names one
 	return root
 }
 

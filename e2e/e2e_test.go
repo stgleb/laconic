@@ -311,7 +311,7 @@ func TestHookCommand(t *testing.T) {
 	hook := func(event, in string) (string, int) {
 		cmd := exec.Command(bin, "hook", event)
 		cmd.Dir = root
-		cmd.Env = append(os.Environ(), "CLAUDE_PROJECT_DIR="+root, "LACONIC_OFF=")
+		cmd.Env = append(os.Environ(), "CLAUDE_PROJECT_DIR="+root, "LACONIC_OFF=", "CLAUDE_ENV_FILE=")
 		cmd.Stdin = strings.NewReader(in)
 		out, _ := cmd.Output()
 		return string(out), cmd.ProcessState.ExitCode()
@@ -394,6 +394,91 @@ func TestHookCommand(t *testing.T) {
 
 	if _, code := hook("no-such-event", `{}`); code == 0 {
 		t.Error("an unknown event was accepted")
+	}
+}
+
+// In the shell commands of a session git shows source files in compact form:
+// the session start makes laconic git's filter, through the file Claude Code
+// runs before each command. Outside the session git shows what it always did.
+func TestGitShowsTheCompactForm(t *testing.T) {
+	root, _ := copyRepo(t)
+	git := func(args ...string) string {
+		t.Helper()
+		out, err := exec.Command("git", append([]string{"-C", root, "-c", "user.name=t", "-c", "user.email=t@example.com"}, args...)...).CombinedOutput()
+		if err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+		return string(out)
+	}
+	git("init", "-q")
+	git("add", "-A")
+	git("commit", "-q", "-m", "one")
+
+	// The binary is at a path that has to be quoted twice over: for the
+	// shell that runs the file, and for the one git runs its filter with.
+	odd := filepath.Join(t.TempDir(), "it's here", "la conic")
+	if err := os.MkdirAll(filepath.Dir(odd), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(odd, read(t, bin), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	envFile := filepath.Join(t.TempDir(), "env.sh")
+	hook := func(event, in string) string {
+		t.Helper()
+		cmd := exec.Command(odd, "hook", event)
+		cmd.Dir = root
+		cmd.Env = append(os.Environ(), "CLAUDE_PROJECT_DIR="+root, "LACONIC_OFF=", "CLAUDE_ENV_FILE="+envFile)
+		cmd.Stdin = strings.NewReader(in)
+		out, err := cmd.Output()
+		if err != nil {
+			t.Fatalf("hook %s: %v", event, err)
+		}
+		return string(out)
+	}
+	if out := hook("session-start", `{"cwd":"`+root+`","source":"startup"}`); !strings.Contains(out, "`git diff`, `git show`") {
+		t.Fatalf("session-start: %q", out)
+	}
+	// session runs a shell command as Claude Code does in the session.
+	session := func(script string, env ...string) string {
+		t.Helper()
+		cmd := exec.Command("sh", "-c", `. "$1"; `+script, "sh", envFile)
+		cmd.Dir = root
+		cmd.Env = append(os.Environ(), env...)
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("%s: %v\n%s", script, err, out)
+		}
+		return string(out)
+	}
+
+	const rel = "plugin/plugin.go"
+	edited := append(read(t, root, rel), "\n// added is new.\nfunc added() int {\n\treturn 42 // the answer\n}\n"...)
+	if err := os.WriteFile(filepath.Join(root, rel), edited, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if got := session("git diff"); !strings.Contains(got, "\n+func added()int{\n+return 42}\n") || strings.Contains(got, "the answer") || strings.Contains(got, "\t") {
+		t.Errorf("git diff in the session:\n%s", got)
+	}
+	if got := git("diff"); !strings.Contains(got, "\n+\treturn 42 // the answer\n") {
+		t.Errorf("git diff outside the session:\n%s", got)
+	}
+	git("commit", "-q", "-am", "two")
+	for _, script := range []string{"git show", "git log -p -1", "git blame " + rel, "git diff HEAD~1"} {
+		if got := session(script); !strings.Contains(got, "func added()int{") || strings.Contains(got, "the answer") {
+			t.Errorf("%s in the session:\n%s", script, got)
+		}
+	}
+	// Settings git already had from the environment are still there.
+	if got := session("git config --get core.quotepath; git diff HEAD~1", "GIT_CONFIG_COUNT=1", "GIT_CONFIG_KEY_0=core.quotepath", "GIT_CONFIG_VALUE_0=off"); !strings.HasPrefix(got, "off\n") || !strings.Contains(got, "+return 42}") {
+		t.Errorf("with a setting of the user's:\n%s", got)
+	}
+	// And the shell guard lets through what the filter covers.
+	if out := hook("pre-tool-use", `{"cwd":"`+root+`","tool_name":"Bash","tool_input":{"command":"git diff HEAD~1 && git show"}}`); out != "" {
+		t.Errorf("pre-tool-use Bash, git diff: %q", out)
+	}
+	if out := hook("pre-tool-use", `{"cwd":"`+root+`","tool_name":"Bash","tool_input":{"command":"git show HEAD:`+rel+`"}}`); !strings.Contains(out, `"permissionDecision":"deny"`) {
+		t.Errorf("pre-tool-use Bash, a file as a commit holds it: %q", out)
 	}
 }
 

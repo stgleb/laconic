@@ -151,14 +151,19 @@ func sessionStart(root string, ev event) (any, error) {
 		// compacted may have lost what it was told.
 		forget(root, ev.Session)
 	}
+	shell := "Shell commands that would print or overwrite a source file (cat, sed, grep, git diff) are refused: " +
+		"use Read, Grep and Edit, and `git diff --stat` to see what changed."
+	if gitFilter(root, r) {
+		shell = "Shell commands that would print or overwrite a source file (cat, sed, grep) are refused: " +
+			"use Read, Grep and Edit. `git diff`, `git show`, `git log -p` and `git blame` show the compact form."
+	}
 	return specific("SessionStart", map[string]any{"additionalContext": "laconic: source files of this repository are served in compact form: " +
 		"no comments, several statements to a line. Read and Grep show that form, and their line numbers are its own. " +
 		"To change a file, Edit or Write its compact copy, " + mirrorDir(root) + "/<same relative path>" + mirror.CopyExt + ": " +
 		"the change reaches the real file at once, which keeps its comments and layout. " +
 		"Create a new file at its normal path. " +
 		"Line numbers in compiler and test output are the real file's: find the place with Grep. " +
-		"Shell commands that would print or overwrite a source file (cat, sed, grep, git diff) are refused: " +
-		"use Read, Grep and Edit, and `git diff --stat` to see what changed."}), nil
+		shell}), nil
 }
 
 // specific wraps the answer fields that belong to one kind of event.

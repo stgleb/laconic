@@ -22,6 +22,9 @@ const usage = `usage: laconic [-C dir] <command>
   verify   check that every mirror copy restores to its original
   hook     answer a Claude Code hook event read from standard input:
            hook session-start | pre-tool-use | post-tool-use
+  textconv <file>
+           print a file in compact form; the hooks make this git's filter
+           for the shell commands of a session
 `
 
 func main() {
@@ -29,10 +32,14 @@ func main() {
 	flag.Usage = func() { fmt.Fprint(os.Stderr, usage) }
 	flag.Parse()
 	var err error
-	if flag.Arg(0) == "hook" {
+	switch flag.Arg(0) {
+	case "hook":
 		// Claude Code names the project itself; -C has no say here.
 		err = hook.Run(flag.Arg(1), os.Stdin, os.Stdout)
-	} else {
+	case "textconv":
+		// git names the file, and runs this where the repository is.
+		err = hook.Textconv(flag.Arg(1), os.Stdout)
+	default:
 		err = run(*dir, flag.Arg(0))
 	}
 	if err != nil {
