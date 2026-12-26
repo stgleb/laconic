@@ -347,7 +347,7 @@ laconic.json               enabled plugins and settings (committed)
   rejected/<same path>.lc  mirror edits that were not applied
   told/<conversation>      the files an agent was told the copy of
   gitattributes            the files git shows in compact form, and
-  gitfilter                that it does, in this session: see Git's filter
+  filtered/<conversation>  that it does, in that session: see Git's filter
 ```
 
 The folder name starts with a dot on purpose: the Go tool skips such
@@ -632,11 +632,12 @@ pipes, `$( )`, redirections, here-documents, `cd`. It refuses
   `--name-only` and the like, or limited to other files, they pass. With
   the filter they pass too, unless `--no-textconv`, `--binary` or
   `--no-index` leaves it out;
-- `git show <commit>:<file>`, `git log -L`, `git stash show -p`, `git
-  annotate` and `git cat-file` on a mirrored file, which print the real
-  text with or without the filter;
-- with the filter, a diff of mirrored files that is sent to a file: it
-  would be of compact text, which applies to nothing;
+- `git show <commit>:<file>` and `git show :<file>`, `git log -L`, `git
+  stash show -p`, `git annotate` and `git cat-file` on a mirrored file,
+  which print the real text with or without the filter;
+- with the filter, a diff of mirrored files that is sent to a file, by
+  the shell or by `--output`: it would be of compact text, which applies
+  to nothing;
 - `gofmt` without `-l` or `-w`, which prints the file;
 - `>`, `>>` and `tee` onto a mirrored file.
 
@@ -717,7 +718,7 @@ to it that sets, through `GIT_CONFIG_COUNT`, `GIT_CONFIG_KEY_<n>` and
 `GIT_CONFIG_VALUE_<n>`:
 
 ```
-diff.laconic.textconv    '<the laconic binary>' textconv
+diff.laconic.textconv    '<the laconic binary>' -C '<repository>' textconv
 core.attributesFile      <repository>/.laconic/gitattributes
 ```
 
@@ -741,16 +742,28 @@ Three things can stand in the way.
 - A session may give the hook no `CLAUDE_ENV_FILE`. Then none is set
   either.
 
-`.laconic/gitfilter` says that the filter is on. The shell guard reads it,
+The filter is in the environment of one session. A file under
+`.laconic/filtered/`, named for the session, says that its start set the
+filter. The shell guard reads the one of the session a command is from,
 and lets `git diff`, `git show`, `git log -p` and `git blame` through:
 those git shows through a `textconv`, as tried with git 2.43. `git show
-<commit>:<file>`, `git stash show -p` and `git log -L` it does not, and
-they stay refused. Without the filter the agent is told to use `git diff
---stat` and `Read`, as before.
+<commit>:<file>`, `git show :<file>`, `git stash show -p` and `git log -L`
+it does not, and they stay refused. A session without the filter, or one
+whose start went wrong, has no such file; its agent is told to use `git
+diff --stat` and `Read`, as before.
+
+The file of attributes holds wherever the session's shell runs git: in
+another repository too, and in another work tree of this one, whose files
+the agent reads as they are. git runs a filter at the top of the work tree
+it is showing. So the filter is told which repository it is for, with
+`-C`, and anywhere else it prints a file as it is.
 
 A diff of compact text applies to no file. One that is sent to a file,
-`git diff > change.patch`, is refused, with the ways to keep a change: a
-commit, a stash, `git format-patch`, which never uses a filter.
+by `git diff > change.patch` or `--output`, is refused, with the ways to
+keep a change: a commit, a stash, `git format-patch`, which never uses a
+filter. And the compact form has no comments: where only a comment
+changed, the diff is empty, while `git status` has the file. The note at
+the start of a session says so.
 
 ### Lines of the real file
 
@@ -836,7 +849,8 @@ is synced first, since the command may have changed the files it names.
   compacted keeps its copies; an `Edit` of a copy whose original changed
   lands; the copy is named once to an agent, and again to a subagent.
   Git's filter is set up and read back by git itself, beside settings and
-  attributes that were there before. The output of a build and of a test
+  attributes that were there before, and is known to the guard for the
+  session that has it and no other. The output of a build and of a test
   comes with the copy's lines.
 - `e2e`: builds the binary and runs it on a copy of this repository. It
   checks that every one of our files is mirrored without comments, that the
@@ -848,7 +862,8 @@ is synced first, since the command may have changed the files it names.
   right and a wrong checksum. And it starts a session with a file for its
   environment and has git, in a shell that ran that file, print a change:
   the diff must be of compact text, from a binary at a path with a space
-  and a quote in it.
+  and a quote in it, and of the real text in another repository and in
+  another work tree.
 
 Not in the test suite: an agent. The plugin was run by hand in headless
 Claude Code sessions; README.md says on what.
@@ -891,6 +906,12 @@ mirrors it and builds Go from the mirror copies, every command included.
 - **A diff of compact text is no patch.** Sent to a file it is refused,
   but one that is piped into `git apply` or `tee` is not seen, and fails
   where it is applied.
+- **A diff of compact text has no comments.** A change to a comment alone
+  shows as no change, and a comment the agent wrote is in its copy and in
+  the real file but not in the diff.
+- **With short names on, git's diff has the real names.** git hands the
+  filter one file at a time, without the table that says which short form
+  a name has, so the diff spells names out where the copy shortens them.
 - **The filter is the session's, not the agent's alone.** Every shell
   command of the session gets it, so a script the agent runs that calls
   `git diff` sees compact text too.
