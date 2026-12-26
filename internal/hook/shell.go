@@ -278,6 +278,9 @@ func shell(root string, ev event) (any, error) {
 		return nil, nil
 	}
 	g := guard{root: root, repo: r, cwd: ev.Cwd}
+	if _, err := os.Stat(gitMarker(root)); err == nil {
+		g.filtered = true
+	}
 	for _, c := range all {
 		if why := g.check(c); why != "" {
 			return deny(why), nil
@@ -291,6 +294,9 @@ type guard struct {
 	root string
 	repo *mirror.Repo
 	cwd  string // where the next command runs; empty once that cannot be told
+	// filtered says that in this session git shows source files through
+	// laconic, in compact form: see gitFilter.
+	filtered bool
 }
 
 func (g *guard) reads(rel string) string {
@@ -545,21 +551,30 @@ func (g *guard) git(args []string) string {
 	patch := has(rest, "-p", "-u", "--patch")
 	brief := !patch && has(rest, "--stat", "--shortstat", "--numstat", "--name-only", "--name-status", "--summary", "--dirstat",
 		"--quiet", "-q", "-s", "--no-patch")
+	// What these print of a source file is its compact form when laconic
+	// is git's filter, unless the command leaves the filter out or compares
+	// files that are not the repository's. A stash is shown without it.
+	compact := g.filtered && !has(rest, "--no-textconv", "--binary", "--no-index")
 	switch sub {
 	case "diff", "show":
 		if !brief {
-			return g.pathspecs(rest, true)
+			return g.pathspecs(rest, true, compact)
 		}
 	case "log", "whatchanged", "reflog":
-		if patch || has(rest, "-L") {
-			return g.pathspecs(rest, true)
+		if has(rest, "-L") { // lines by their numbers in the real file
+			return g.pathspecs(rest, true, false)
+		}
+		if patch {
+			return g.pathspecs(rest, true, compact)
 		}
 	case "stash":
 		if patch && slices.Contains(rest, "show") {
 			return diffs
 		}
-	case "blame", "annotate", "cat-file":
-		return g.pathspecs(rest, false)
+	case "blame":
+		return g.pathspecs(rest, false, compact)
+	case "annotate", "cat-file":
+		return g.pathspecs(rest, false, false)
 	case "grep":
 		return g.search("git grep", rest, false)
 	}
@@ -568,7 +583,22 @@ func (g *guard) git(args []string) string {
 
 // pathspecs checks the files a git command is limited to. With none, the
 // command covers every file; whole says whether that is to be refused.
-func (g *guard) pathspecs(args []string, whole bool) string {
+// compact says that the command shows source files through laconic's
+// filter: then only a file as a commit holds it, HEAD:a.go, is refused,
+// which git prints as it is.
+func (g *guard) pathspecs(args []string, whole, compact bool) string {
+	if compact {
+		for _, arg := range args {
+			if arg == "--" {
+				break
+			}
+			if rev, file, ok := strings.Cut(arg, ":"); ok && rev != "" && file != "" && !strings.HasPrefix(arg, "-") &&
+				g.repo.Handles(filepath.ToSlash(filepath.Clean(file))) {
+				return g.reads(file)
+			}
+		}
+		return ""
+	}
 	var specs []string
 	blobs := false
 	if i := slices.Index(args, "--"); i >= 0 {

@@ -1,0 +1,170 @@
+package hook
+
+import (
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+// sh runs a script in dir, after the file that Claude Code runs before
+// every shell command of a session, and returns what it printed. The
+// settings git is given through the environment are the ones in env alone,
+// whatever the machine the test runs on has of them.
+func sh(t *testing.T, dir, envFile, script string, env ...string) string {
+	t.Helper()
+	cmd := exec.Command("sh", "-c", `. "$1"; `+script, "sh", envFile)
+	cmd.Dir = dir
+	for _, v := range os.Environ() {
+		if !strings.HasPrefix(v, "GIT_CONFIG_") {
+			cmd.Env = append(cmd.Env, v)
+		}
+	}
+	cmd.Env = append(cmd.Env, env...)
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("%s: %v\n%s", script, err, out)
+	}
+	return string(out)
+}
+
+// withGit starts a session that Claude Code gives a file for environment
+// variables, and returns that file and what the agent was told.
+func withGit(t *testing.T, root string) (envFile, note string) {
+	t.Helper()
+	envFile = filepath.Join(t.TempDir(), "env file.sh")
+	write(t, envFile, "export FOO=1\n")
+	t.Setenv("CLAUDE_ENV_FILE", envFile)
+	s := part(t, run(t, "session-start", map[string]any{"cwd": root, "source": "startup"}))
+	note, _ = s["additionalContext"].(string)
+	return envFile, note
+}
+
+// A diff is how an agent looks over what it changed. git diff prints the
+// real text, so it was refused, and the agent read whole copies again: over
+// 40 commits of chi that cost 3.4 times the diff. git can be given a filter
+// that turns a file into text to compare, and the session start sets
+// laconic up as that filter, for the shell commands of the session only:
+// through the file Claude Code runs before each of them.
+func TestGitIsGivenLaconicAsItsFilter(t *testing.T) {
+	root := repo(t, map[string]string{"a.go": src, "x/b.go": src, "notes.txt": "hi\n"})
+	envFile, note := withGit(t, root)
+	// The session starts again, as after a compaction: nothing is added twice.
+	for _, source := range []string{"compact", "resume"} {
+		run(t, "session-start", map[string]any{"cwd": root, "source": source})
+	}
+	text := read(t, envFile)
+	attrs := filepath.Join(root, ".laconic", "gitattributes")
+	if !strings.HasPrefix(text, "export FOO=1\n") || strings.Count(text, "diff.laconic.textconv") != 1 || strings.Count(text, "export GIT_CONFIG_COUNT=") != 1 {
+		t.Errorf("the file for the session's environment:\n%s", text)
+	}
+	if got := read(t, attrs); !strings.Contains(got, "*.go diff=laconic\n") {
+		t.Errorf("attributes = %q", got)
+	}
+	if !exists(filepath.Join(root, ".laconic", "gitfilter")) {
+		t.Error("nothing says the filter is on")
+	}
+	if !strings.Contains(note, "`git diff`") || !strings.Contains(note, "compact") || strings.Contains(note, "--stat") {
+		t.Errorf("the agent is told: %q", note)
+	}
+	// What a shell command of the session finds, read back with git itself.
+	if got := sh(t, root, envFile, `echo "$FOO $GIT_CONFIG_COUNT"; git config --get diff.laconic.textconv; git config --get core.attributesFile; git check-attr diff -- a.go x/b.go notes.txt`); !strings.HasPrefix(got, "1 2\n'") ||
+		!strings.Contains(got, "' textconv\n"+attrs+"\n") || !strings.Contains(got, "a.go: diff: laconic\nx/b.go: diff: laconic\nnotes.txt: diff: unspecified\n") {
+		t.Errorf("a shell command finds:\n%s", got)
+	}
+	// Settings of this kind that were there already stay, in front of ours.
+	if got := sh(t, root, envFile, `echo "$GIT_CONFIG_COUNT $GIT_CONFIG_KEY_0 $GIT_CONFIG_KEY_1"; git config --get core.quotepath`,
+		"GIT_CONFIG_COUNT=1", "GIT_CONFIG_KEY_0=core.quotepath", "GIT_CONFIG_VALUE_0=off"); got != "3 core.quotepath diff.laconic.textconv\noff\n" {
+		t.Errorf("with a setting of the user's:\n%s", got)
+	}
+}
+
+// With the filter on, the git commands that show files through it are let
+// through. The ones that print a file as a commit holds it, or lines of it
+// by their numbers, do not go through the filter and stay refused.
+func TestGitCommandsThroughTheFilter(t *testing.T) {
+	root := repo(t, map[string]string{"a.go": src, "x/b.go": src, "notes.txt": "hi\n"})
+	bash := func(command string) map[string]any {
+		in := tool("Bash", map[string]any{"command": command})
+		in["cwd"] = root
+		return run(t, "pre-tool-use", in)
+	}
+	shown := []string{"git diff", "git diff a.go", "git diff HEAD~1 -- x", "git --no-pager diff", "git diff | head -50",
+		"git show", "git show HEAD~2", "git log -p", "git log -p -3 -- a.go", "git blame a.go"}
+	run(t, "session-start", map[string]any{"cwd": root, "source": "startup"})
+	for _, command := range shown {
+		if bash(command) == nil {
+			t.Errorf("without the filter, %q went through", command)
+		}
+	}
+	withGit(t, root)
+	for _, command := range shown {
+		if answer := bash(command); answer != nil {
+			t.Errorf("%q: answer %v", command, answer)
+		}
+	}
+	for _, command := range []string{
+		"git show HEAD:a.go",
+		"git diff --no-textconv",
+		"git diff --binary",
+		"git diff --no-index a.go x/b.go",
+		"git log -L 1,5:a.go",
+		"git log -p --no-textconv",
+		"git stash show -p",
+		"git cat-file -p HEAD:a.go",
+		"git annotate a.go",
+		"git grep F",
+		"cat a.go",
+	} {
+		answer := bash(command)
+		if answer == nil {
+			t.Errorf("%q went through", command)
+		} else if s := part(t, answer); s["permissionDecision"] != "deny" {
+			t.Errorf("%q: answer %v", command, s)
+		}
+	}
+	// The next session is not given a file for its environment: git shows
+	// the real text again, and its commands are refused as before.
+	t.Setenv("CLAUDE_ENV_FILE", "")
+	s := part(t, run(t, "session-start", map[string]any{"cwd": root, "source": "startup"}))
+	if note, _ := s["additionalContext"].(string); bash("git diff") == nil || !strings.Contains(note, "git diff --stat") {
+		t.Errorf("without a file for the environment: note %q", note)
+	}
+}
+
+// A repository can name a filter of its own for its source files, and what
+// it says goes before what laconic says. Named for another one, the files
+// are shown through laconic all the same. Told to treat them as no text at
+// all, git has nothing to filter: its commands stay refused.
+func TestGitFilterAndARepositorysOwnAttributes(t *testing.T) {
+	root := repo(t, map[string]string{"a.go": src, ".gitattributes": "*.go diff=golang\n"})
+	envFile, _ := withGit(t, root)
+	if got := sh(t, root, envFile, `git check-attr diff -- a.go; git config --get diff.golang.textconv`); !strings.HasPrefix(got, "a.go: diff: golang\n'") || !strings.HasSuffix(got, "' textconv\n") {
+		t.Errorf("a shell command finds:\n%s", got)
+	}
+	if !exists(filepath.Join(root, ".laconic", "gitfilter")) {
+		t.Error("the filter is off")
+	}
+
+	root = repo(t, map[string]string{"a.go": src, ".gitattributes": "*.go -diff\n"})
+	envFile, note := withGit(t, root)
+	if exists(filepath.Join(root, ".laconic", "gitfilter")) || strings.Contains(read(t, envFile), "textconv") || !strings.Contains(note, "git diff --stat") {
+		t.Errorf("the filter is on for files git takes for no text: env %q, note %q", read(t, envFile), note)
+	}
+	in := tool("Bash", map[string]any{"command": "git diff"})
+	in["cwd"] = root
+	if run(t, "pre-tool-use", in) == nil {
+		t.Error("git diff went through")
+	}
+}
+
+// Words that go into shell code are quoted for it, whatever is in them.
+func TestShellQuoting(t *testing.T) {
+	for _, word := range []string{"/usr/bin/laconic", "/home/a b/it's/la\"co$nic`x`\\", ""} {
+		out, err := exec.Command("sh", "-c", "printf %s "+quote(word)).Output()
+		if err != nil || string(out) != word {
+			t.Errorf("quote(%q) = %s, which sh reads as %q (%v)", word, quote(word), out, err)
+		}
+	}
+}

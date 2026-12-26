@@ -55,6 +55,12 @@ type Retabler interface {
 	Retable(min, src, prev []byte) (table []byte, err error)
 }
 
+// Patterned is a Plugin that can name the files it takes by pattern, for a
+// tool that is told in patterns which files are meant: "*.go".
+type Patterned interface {
+	Patterns() []string
+}
+
 var (
 	mu       sync.RWMutex
 	registry = map[string]Plugin{}
