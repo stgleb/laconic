@@ -29,6 +29,7 @@ import (
 // event is what Claude Code hands a hook on standard input.
 type event struct {
 	Cwd      string          `json:"cwd"`
+	Source   string          `json:"source"` // of a session start: startup, resume, clear, compact, fork
 	Tool     string          `json:"tool_name"`
 	Input    map[string]any  `json:"tool_input"`
 	Response json.RawMessage `json:"tool_response"`
@@ -36,7 +37,7 @@ type event struct {
 
 // events are the hooks by name, as the command line gives it.
 var events = map[string]func(root string, ev event) (any, error){
-	"session-start": func(root string, _ event) (any, error) { return sessionStart(root) },
+	"session-start": sessionStart,
 	"pre-tool-use":  preToolUse,
 	"post-tool-use": postToolUse,
 }
@@ -124,9 +125,19 @@ func sync(root, adopt string, keep bool, written ...string) (r *mirror.Repo, ado
 	return r, adopted, err
 }
 
-func sessionStart(root string) (any, error) {
-	// Copies left as the last session wrote them are made compact again.
-	r, _, err := sync(root, "", false)
+// goesOn reports whether a session that starts with this source carries a
+// conversation on: one that was resumed or forked, or has just been
+// compacted. Claude Code runs the hook for those too.
+func goesOn(source string) bool {
+	return source == "resume" || source == "fork" || source == "compact"
+}
+
+func sessionStart(root string, ev event) (any, error) {
+	// A new conversation starts from compact copies: those the last one
+	// left as it wrote them are made compact again. A conversation that
+	// goes on still holds the text it wrote, and edits by it. Its copies
+	// stay as they are.
+	r, _, err := sync(root, "", goesOn(ev.Source))
 	if r == nil || err != nil {
 		return nil, err
 	}
@@ -254,21 +265,36 @@ func file(root string, ev event) (any, error) {
 }
 
 // copyNamed answers a call that names a file in the mirror: the copy of
-// rel. An agent that makes the path up from the file's own leaves out the
-// ending a copy has. A Read or a Write so named is sent to the copy. An Edit
-// never gets here: Claude Code looks for the file before it asks a hook.
+// rel.
+//
+// An Edit is made on a copy that is up to date. The original may have
+// changed since the agent read the copy, by a formatter, a generator or the
+// user's editor. The merge after the Edit would then find both sides
+// changed, drop the edit and have the agent read the file again. Synced
+// first, the copy holds that change and the edit lands next to it. A Write
+// is not synced for: it puts a whole file in place of the copy, from what
+// the agent knew, and would take the other change out again unseen.
+//
+// An agent that makes the path up from the file's own leaves out the ending
+// a copy has. A Read or a Write so named is sent to the copy. An Edit so
+// named never gets here: Claude Code looks for the file before it asks.
 func copyNamed(root string, ev event, rel string) (any, error) {
-	path, _ := ev.Input["file_path"].(string)
-	if ev.Tool == "Edit" || strings.HasSuffix(path, mirror.CopyExt) {
-		return nil, nil
-	}
 	r, err := mirror.OpenDefault(root)
 	if err != nil || !r.Handles(rel) {
 		return nil, err
 	}
+	path, _ := ev.Input["file_path"].(string)
 	copy := r.MirrorPath(rel)
-	if _, err := os.Stat(copy); err != nil && ev.Tool == "Read" {
-		return nil, nil // no copy to read: the call fails as it would have
+	switch {
+	case ev.Tool == "Edit":
+		_, _, err := sync(root, "", true)
+		return nil, err
+	case strings.HasSuffix(path, mirror.CopyExt):
+		return nil, nil
+	case ev.Tool == "Read":
+		if _, err := os.Stat(copy); err != nil {
+			return nil, nil // no copy to read: the call fails as it would have
+		}
 	}
 	input := clone(ev.Input)
 	input["file_path"] = copy
