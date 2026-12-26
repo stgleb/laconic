@@ -72,6 +72,38 @@ type Patterned interface {
 	Patterns() []string
 }
 
+// Outliner is a Plugin that can say what a copy declares, and where each
+// declaration begins and ends. An agent asks for a file in lines; one that
+// knows where a function ends reads that function, and not a guess at it.
+type Outliner interface {
+	// Outline returns the declarations of min in the order they are
+	// written. min may be a copy in any layout. It fails for text the
+	// plugin cannot read as source.
+	Outline(min []byte) ([]Decl, error)
+}
+
+// Decl is one declaration of a copy, or a part of one.
+type Decl struct {
+	// First and Last are the lines it begins and ends on, counted from 1.
+	First, Last int
+	// Head names it on one line: a function without its body, a type
+	// without its fields. For a declaration of one line it is that line.
+	Head string
+	// Inner marks a part of the declaration before it, such as a case of
+	// a switch in a long function.
+	Inner bool
+}
+
+// Searcher is a Plugin whose copies are spelled differently from the source,
+// so that a search pattern written for the source has to be adapted to find
+// the same code in a copy.
+type Searcher interface {
+	// SearchPattern returns the regular expression to search copies with
+	// in place of pattern. What pattern matches in a source file, the
+	// result matches in the copy of that file.
+	SearchPattern(pattern string) string
+}
+
 var (
 	mu       sync.RWMutex
 	registry = map[string]Plugin{}
