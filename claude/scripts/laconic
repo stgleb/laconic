@@ -7,7 +7,7 @@
 # and LACONIC_RELEASES another place to fetch release builds from.
 set -u
 
-version=0.2.0
+version=0.3.0
 repo=stgleb/laconic
 
 if [ -n "${LACONIC_BIN:-}" ]; then

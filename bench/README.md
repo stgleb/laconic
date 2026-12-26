@@ -2,9 +2,11 @@
 
 `bench.py` runs laconic on three popular Go projects, each pinned to a
 commit, and measures size, speed, edits and whether the mirror is still the
-same program. `gotree.sh` asks the last question of a much larger body of
-code, [Go's own tree](#gos-own-tree), and that section also has token
-counts as Claude makes them.
+same program. `calls.py` counts what an agent's calls give back with the
+plugin and without: [What a call returns](#what-a-call-returns).
+`gotree.sh` asks whether the mirror is the same program of a much larger
+body of code, [Go's own tree](#gos-own-tree), and that section also has
+token counts as Claude makes them.
 
 | Project | Commit | Go files | Lines |
 | --- | --- | --- | --- |
@@ -24,26 +26,33 @@ proxy and npm. Nothing is written into this repository: clones, binaries and
 `results.json` go under `laconic-bench` in the system temp folder, or the
 folder given with `-w`. A summary table is printed at the end.
 
+`calls.py` is run the same way, and is described with its results below.
+
 ## Results
 
-Run on 2026-12-25 at the commit that made copies break long lines, with
-Go 1.27.5 on Linux, 4 cores of a 2.1 GHz Xeon. The raw numbers are in [results.json](results.json). In every
-table the figure in brackets is with short names on.
+Size and edits were run on 2026-12-26 with the copies of version 0.3.0,
+which have a line to a statement, with Go 1.27.5 on Linux. Speed, the
+build of the edited originals and the tests on the mirror are of the run
+of 2026-12-25, with the copies of version 0.2.0, on 4 cores of a 2.1 GHz
+Xeon: they need the projects' modules, which the machine of the later run
+could not fetch. [results.json](results.json) holds the raw numbers of
+that earlier run. In every table the figure in brackets is with short
+names on.
 
 ### Size
 
 | | gin | caddy | fzf |
 | --- | --- | --- | --- |
 | Files mirrored | 103 of 103 | 437 of 437 | 92 of 92 |
-| Bytes saved | 27.8% (35.6%) | 38.7% (46.2%) | 31.3% (44.6%) |
+| Bytes saved | 27.5% (35.3%) | 38.3% (45.8%) | 30.9% (44.1%) |
 | Tokens, originals | 201,900 | 1,202,336 | 323,318 |
-| Tokens, mirror | 148,843 (144,671) | 768,431 (744,794) | 226,166 (219,968) |
-| Tokens saved | 26.3% (28.3%) | 36.1% (38.1%) | 30.0% (32.0%) |
-| Tokens saved, files other than `_test.go` | 43.5% (45.5%) | 45.8% (48.2%) | 31.9% (33.9%) |
+| Tokens, mirror | 148,229 (144,050) | 765,158 (741,969) | 225,840 (219,998) |
+| Tokens saved | 26.6% (28.7%) | 36.4% (38.3%) | 30.1% (32.0%) |
+| Tokens saved, files other than `_test.go` | 43.2% (45.2%) | 46.0% (48.3%) | 31.8% (33.7%) |
 | Tokens saved by removing comments only | 14.3% | 23.6% | 14.4% |
 | Restore tables, compared with the originals | 50% (68%) | 57% (76%) | 58% (89%) |
-| Lines in the mirror | 4,575 (4,330) | 25,961 (24,394) | 5,936 (5,225) |
-| Longest mirror line, bytes | 403 (1,005) | 1,229 (1,687) | 2,761 (12,460) |
+| Lines in the mirror | 13,714 (13,779) | 70,253 (70,484) | 20,829 (20,823) |
+| Longest mirror line, bytes | 289 (1,005) | 1,155 (1,687) | 2,761 (12,460) |
 | Mirror bytes on lines over 2,000 bytes | 0.0% (0.0%) | 0.0% (0.0%) | 0.4% (3.1%) |
 
 Tokens are counted with OpenAI's `o200k_base` encoding (`count.mjs`), which
@@ -52,6 +61,13 @@ with the figures in the main README. `cl100k_base` gives savings within one
 point of these. Where both were measured, on [Go's own tree](#tokens),
 Claude counted half as many tokens again for a file and three quarters more
 for a copy, so the saving came out smaller than `o200k_base` has it.
+
+These are counts of the text alone, and by them a line to a statement
+costs nothing: with the 160-byte lines of version 0.2.0 the three projects
+saved 26.3%, 36.1% and 30.0%. `Read` puts a number in front of every line,
+and a copy now has three times the lines. Counted as `Read` returns it, a
+copy saves four to six points less than it did;
+[What a call returns](#what-a-call-returns) counts it that way.
 
 "Removing comments only" is the original printed by `go/printer` without its
 comments (`stripc`). What the mirror saves beyond that comes from layout.
@@ -69,6 +85,8 @@ Every mirror copy restored to its original, and none came out larger.
 | `sync` after an edit to every copy, seconds | 0.60 (0.75) | 2.95 (3.73) | 0.86 (1.05) |
 
 Each time is the median of five runs, except the last row, which is one run.
+These are of version 0.2.0. Version 0.3.0 does the same work for a file; on
+the two cores of the later run its `init` took 0.26, 1.14 and 0.53 s.
 
 ### Edits
 
@@ -86,7 +104,9 @@ Two edits are made to mirror copies and synced back, once per mode:
 | Originals still build and pass `go vet` | yes | yes | yes |
 | Originals that stopped being gofmt-formatted | 0 | 0 | 0 |
 
-Every original changed by one or two lines and nothing else.
+Every original changed by one or two lines and nothing else. The counts
+are of the later run, and are what the earlier one gave; that the edited
+originals build was checked in the earlier run only.
 
 For **append**, all 632 files gained two lines: a blank line and the
 function.
@@ -99,7 +119,10 @@ line and stays on one.
 ### The mirror as the program
 
 Every Go file is replaced by its mirror copy (short names off), and the
-project is built, vetted and tested next to an untouched copy.
+project is built, vetted and tested next to an untouched copy. This is of
+the run with the copies of version 0.2.0; with a line to a statement it
+was done for this repository, by its own tests, and for
+[Go's own tree](#gos-own-tree).
 
 | | gin | caddy | fzf |
 | --- | --- | --- | --- |
@@ -124,6 +147,97 @@ Caddy's integration tests are not steady on this machine.
 both in the one before. In other runs `TestReverseProxySNIPlaceHolder`
 failed once, and `TestH2ListenerWithTLS` once, in the untouched tree only.
 
+## What a call returns
+
+A session is not made of whole files. An agent searches, reads the part a
+search pointed at, and looks over what it changed. `calls.py` counts what
+those calls give back, on [chi](https://github.com/go-chi/chi) at `7a71d40`
+and fzf at `1ae21f2`, on the files as they are and through the plugin. The
+plugin's side is not a model of it: the script starts a session and sends
+every call to the hooks of the binary, as Claude Code does, and counts what
+they answer and what the tool then returns.
+
+```sh
+python3 bench/calls.py                  # this checkout, both projects
+python3 bench/calls.py --bin <laconic>  # another build, such as a release
+```
+
+It needs go, git, ripgrep, node and npm, and network access to GitHub and
+npm. Clones and `calls.json` go under `laconic-calls` in the system temp
+folder, or the folder given with `-w`.
+
+Run on 2026-12-26, with a build of the commit tagged `v0.2.0` and with
+version 0.3.0. Tokens are `o200k_base`, of the text as the tools give it:
+a number and a tab in front of every line of a `Read`, ripgrep's
+`path:line:` in front of a match.
+
+chi, 91 Go files:
+
+| | As it is | Version 0.2.0 | Version 0.3.0 |
+| --- | --- | --- | --- |
+| Lines of the files, and of their copies | 13,980 | 2,264 | 7,136 |
+| `Read` of every file, whole | 140,196 | 88,160 | 93,468 |
+| The 12 files of 300 lines and more, 20 lines a call | 417 calls of 210 | 65 of 873 | 220 of 258 |
+| The same, 50 lines a call | 171 of 513 | 31 of 1,763 | 93 of 610 |
+| The same, 200 lines a call | 46 of 1,908 | 13 of 4,116 | 29 of 1,959 |
+| `Grep` for 244 names, the lines that match | 77,845 | 145,856 | 60,403 |
+| The same, with two lines around each | 193,536 | 360,619 | 164,415 |
+| `git show` of 40 commits | 64,565 | refused | 46,879 |
+| A `Read` of each changed file's copy in its place | | | 228,783 |
+
+fzf, 92 Go files:
+
+| | As it is | Version 0.2.0 | Version 0.3.0 |
+| --- | --- | --- | --- |
+| Lines of the files, and of their copies | 36,534 | 5,936 | 20,829 |
+| `Read` of every file, whole | 391,234 | 240,291 | 262,876 |
+| The 26 files of 300 lines and more, 20 lines a call | 1,516 calls of 213 | 245 of 844 | 867 of 244 |
+| The same, 50 lines a call | 611 of 529 | 109 of 1,818 | 355 of 598 |
+| The same, 200 lines a call | 161 of 2,010 | 39 of 4,967 | 99 of 2,145 |
+| `Grep` for 300 names, the lines that match | 86,475 | 167,547 | 76,431 |
+| The same, with two lines around each | 230,043 | 514,551 | 222,814 |
+| `git show` of 40 commits | 118,456 | refused | 101,231 |
+| A `Read` of each changed file's copy in its place | | | 2,357,541 |
+
+- **Whole reads.** Every Go file is read once, in one conversation. The
+  count through the plugin has the line that names the copy in it, which
+  comes with the first read of a file. Version 0.3.0 saves 33.3% and 32.8%,
+  where 0.2.0 saved 37.1% and 38.6%: the copies have three times the lines,
+  and each has its number. For 15 of chi's files and 13 of fzf's the copy
+  and its line cost as much as the file or more; they are files of a few
+  lines.
+- **Reads of a part.** The longer files are read from the first line to
+  the last, so many lines a call; "417 calls of 210" is the number of
+  calls and the tokens one returns. A copy has half the lines of its file,
+  so half as many calls read it, and a call returns 3% to 23% more. With
+  the lines of 0.2.0 a call returned two to four times as much, and the
+  line that names the copy came with every one. Read to the end in parts,
+  a file costs a third less than as it is in either version; an agent that
+  wants one function pays by the call. A table of values is the exception
+  that is left: it is packed into lines of 160 bytes, and `normalize.go`
+  in fzf, 589 lines as written, is 49 lines as a copy, which return more
+  than four times what 50 lines of the file do.
+- **Searches.** Every function, method and type that is declared outside
+  test files, 300 of them at most, is searched for as a whole word in
+  `*.go`, as Claude Code's `Grep` searches in content mode, with the first
+  250 lines of a result counted. Version 0.3.0 returns 22% and 12% fewer
+  tokens than a search of the real files, and 15% and 3% fewer with two
+  lines around each match; a search costs more than on the real files for
+  11 of the 244 names and 25 of the 300. Version 0.2.0 returned 1.9 times
+  the tokens of the real files, and more for 219 and 289 of the names:
+  every match brought a line of 160 bytes.
+- **Diffs.** The 40 latest commits that change Go files, each as `git show`
+  prints its change to them: in a plain shell, and in one that first ran
+  the file the session's hook wrote for its environment. Version 0.3.0
+  prints 27% and 15% fewer tokens than the plain diff. Version 0.2.0
+  refused the command, and the agent read the changed files again. The
+  last row is that, with today's copies: 3.5 and 20 times the plain diff.
+
+What the script does not count: what the agent writes, the context a
+session carries from step to step, and the calls an agent saves or adds
+because of what it is shown. Only a session shows those, and none has been
+run with version 0.3.0.
+
 ## Go's own tree
 
 `gotree.sh` copies the source tree of the Go on PATH, mirrors it, puts the
@@ -143,14 +257,18 @@ It writes about 2.5 GB under `laconic-gotree` in the system temp folder, or
 the folder given with `-w`, and up to 15 GB with every option, most of it
 build caches. `--tokens` needs node and npm.
 
-Run on 2026-12-25 on Go 1.27.5, on the machine above.
+Run on 2026-12-25 on Go 1.27.5, on the machine above, with the copies of
+version 0.2.0. On 2026-12-26 the script's plain run and `--tokens` were
+repeated with the copies of version 0.3.0, on two cores of another machine.
+Sizes and the token table are of that run, times of the first; the table
+of what builds has a column for each.
 
 ### The mirror
 
 | | |
 | --- | --- |
 | Go files in the tree | 11,516, 100.5 MB |
-| Mirrored | 11,500, with 38.7% fewer bytes |
+| Mirrored | 11,500, with 38.4% fewer bytes |
 | Served unchanged | 16 |
 | `init` | 21 s |
 | `verify` | 1 s; every copy restores to its original |
@@ -167,19 +285,19 @@ Go files, the same two calls take 0.02 s.
 ### Go built from its mirror
 
 The copies of the 6,837 Go files under `src/`, outside `testdata`, take the
-place of the files: 90.1 MB become 54.0 MB, and 2,896,923 lines become
-406,317. Files under `testdata` are input to tests and stay as they are.
+place of the files: 90.1 MB become 54.4 MB, and 2,896,923 lines become
+1,548,385. Files under `testdata` are input to tests and stay as they are.
 
-| | |
-| --- | --- |
-| `make.bash` | passes, 139 s |
-| `go build cmd/...` | all 21 commands |
-| `go build std cmd` | 743 packages |
-| `go vet std cmd` | no findings |
-| `go build std` for each of the 47 platforms Go lists | all build |
-| `go build std cmd` for eight of them | all build |
-| `go test -short std cmd` | 355 packages pass, 25 fail |
-| The 25 on the untouched tree, built the same way | all pass |
+| | Version 0.2.0 | Version 0.3.0 |
+| --- | --- | --- |
+| `make.bash` | passes, 139 s | passes |
+| `go build cmd/...` | all 21 commands | all 21 commands |
+| `go build std cmd` | 743 packages | builds |
+| `go vet std cmd` | no findings | no findings |
+| `go build std` for each of the 47 platforms Go lists | all build | not run |
+| `go build std cmd` for eight of them | all build | not run |
+| `go test -short std cmd` | 355 packages pass, 25 fail | not run |
+| The 25 on the untouched tree, built the same way | all pass | |
 
 `make.bash` builds the toolchain three times: first with the Go that is
 installed, then twice with the compiler it has just built. So the compiler
@@ -239,22 +357,29 @@ each line with its number in front, in `o200k_base` tokens:
 
 | | Files | Bytes | Bytes saved | Tokens | Tokens, mirror | Tokens saved |
 | --- | --- | --- | --- | --- | --- | --- |
-| all | 6,837 | 90,058,832 | 39.9% | 38,138,193 | 22,439,186 | 41.2% |
-| standard library | 3,747 | 37,311,181 | 38.1% | 15,011,529 | 9,217,804 | 38.6% |
-| runtime | 693 | 5,026,779 | 49.0% | 1,815,196 | 890,260 | 51.0% |
-| cmd | 1,449 | 29,100,552 | 41.2% | 12,996,355 | 6,881,108 | 47.1% |
-| vendored | 948 | 18,620,320 | 39.1% | 8,315,113 | 5,450,014 | 34.5% |
-| other than test files | 5,019 | 72,187,573 | 43.2% | 30,752,096 | 17,535,283 | 43.0% |
-| test files | 1,818 | 17,871,259 | 26.7% | 7,386,097 | 4,903,903 | 33.6% |
+| all | 6,837 | 90,058,832 | 39.6% | 38,138,193 | 23,821,913 | 37.5% |
+| standard library | 3,747 | 37,311,181 | 37.7% | 15,011,529 | 9,697,306 | 35.4% |
+| runtime | 693 | 5,026,779 | 48.6% | 1,815,196 | 954,236 | 47.4% |
+| cmd | 1,449 | 29,100,552 | 40.8% | 12,996,355 | 7,584,085 | 41.6% |
+| vendored | 948 | 18,620,320 | 38.9% | 8,315,113 | 5,586,286 | 32.8% |
+| other than test files | 5,019 | 72,187,573 | 42.9% | 30,752,096 | 18,636,041 | 39.4% |
+| test files | 1,818 | 17,871,259 | 26.2% | 7,386,097 | 5,185,872 | 29.8% |
 
-A copy has a fifth of the lines, 613,345 against 2,896,923, so it also has
-a fifth of the line numbers. With one line to a declaration it was a
-seventh, and 42.1% of the tokens were saved: breaking long lines costs 0.9
-points here. The lines that are still long are string literals, which
-cannot be broken: 3% of the copies' bytes are on lines over 500 bytes, the
-longest the 1.4 MB of time zone data in `time/tzdata`.
+A copy has half the lines of its file, 1,548,385 against 2,896,923, and
+`Read` puts a number in front of each. With the 160-byte lines of version
+0.2.0 it had a fifth, and 41.2% of the tokens were saved; with one line to
+a declaration, as copies were at first, a seventh and 42.1%. So a line to
+a statement costs 3.7 points of a whole read here. What it is for is under
+[What a call returns](#what-a-call-returns): a search, and a read of a
+part. The lines that are still long are string literals, which cannot be
+broken: 3% of the copies' bytes are on lines over 500 bytes, the longest
+the 1.4 MB of time zone data in `time/tzdata`.
 
-**As Claude counts.** Claude counts more tokens than `o200k_base`, and more
+**As Claude counts.** Everything from here to the end of this section was
+counted with the copies of version 0.2.0 and earlier. No session has read
+the copies of version 0.3.0.
+
+Claude counts more tokens than `o200k_base`, and more
 for a copy than for a file, so the saving is smaller than the table has it.
 In Claude Code 2.1.358, a Haiku 5.5 session read 31 of these files whole:
 picked at random among the files of 1.5 to 30 KB, 258 KB as they are and
@@ -279,7 +404,9 @@ within a few points, and the model makes no difference.
 
 In this sample Claude counted 1.54 times the `o200k_base` tokens of a file
 and 1.90 times those of a copy. Carried over to the whole tree by those two
-numbers:
+numbers, with the `o200k_base` counts of the copies of 0.2.0 (the second
+number is not known for the copies of 0.3.0, so nothing is carried over
+for them):
 
 | | Files | Tokens | Through the plugin | Saved |
 | --- | --- | --- | --- | --- |
@@ -326,19 +453,24 @@ copies.
 
 This is the cost of reading whole files and nothing else. Reads of a part
 of a file and searches with `Grep` are served from the copies as well,
-since version 0.2.0; what a whole task costs with and without the plugin
-is in the main README.
+since version 0.2.0; what those return is under
+[What a call returns](#what-a-call-returns), and what a whole task cost
+with and without the plugin is in the main README.
 
 ## What stands out
 
-- **Lines of a mirror copy are short enough to read and search.** A
-  declaration starts a line, and a line is broken once it has reached 160
-  bytes, where a statement ends or after a comma. The longest lines left
-  are string literals and expressions with neither: 2,761 bytes in fzf,
-  1,229 in caddy, 403 in gin, and with short names the line that lists
-  them. With one line to a declaration the longest was a function of
-  47,163 bytes, and 13% to 41% of mirror bytes sat on lines over 2,000
-  bytes; breaking them costs 0.1 points of the token saving.
+- **A copy is cheaper to search than its file, and costs a little more a
+  call to read in part.** That is new in version 0.3.0. With the filled
+  lines of 0.2.0 a search cost twice a search of the real files, and a
+  call for some lines two to four times as much.
+- **A whole read pays for it,** four to six points: 33% saved on chi and
+  fzf where filled lines saved 37% to 39%, and 37.5% on Go's tree where
+  they saved 41.2%. The text is no larger; there are more line numbers.
+- **A line of a mirror copy is a statement.** The longest lines left are
+  string literals and lists of values: 2,761 bytes in fzf, 1,155 in caddy,
+  289 in gin, and with short names the line that lists them. With one line
+  to a declaration the longest was a function of 47,163 bytes, and 13% to
+  41% of mirror bytes sat on lines over 2,000 bytes.
 - **Short names save few tokens.** They take 8 to 13 more points off the
   bytes but about 2 off the tokens.
 - **Test files gain least.** They hold few comments and many string
