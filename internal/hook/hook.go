@@ -29,7 +29,9 @@ import (
 // event is what Claude Code hands a hook on standard input.
 type event struct {
 	Cwd      string          `json:"cwd"`
-	Source   string          `json:"source"` // of a session start: startup, resume, clear, compact, fork
+	Session  string          `json:"session_id"`
+	Agent    string          `json:"agent_id"` // of a subagent; empty for the agent the user talks to
+	Source   string          `json:"source"`   // of a session start: startup, resume, clear, compact, fork
 	Tool     string          `json:"tool_name"`
 	Input    map[string]any  `json:"tool_input"`
 	Response json.RawMessage `json:"tool_response"`
@@ -144,6 +146,11 @@ func sessionStart(root string, ev event) (any, error) {
 	if !slices.ContainsFunc(r.Sorted(), func(rel string) bool { return r.Files[rel].Status == mirror.Mirrored }) {
 		return nil, nil
 	}
+	if ev.Source != "resume" && ev.Source != "fork" {
+		// A new conversation has been told nothing, and one that was
+		// compacted may have lost what it was told.
+		forget(root, ev.Session)
+	}
 	return specific("SessionStart", map[string]any{"additionalContext": "laconic: source files of this repository are served in compact form: " +
 		"no comments, several statements to a line. Read and Grep show that form, and their line numbers are its own. " +
 		"To change a file, Edit or Write its compact copy, " + mirrorDir(root) + "/<same relative path>" + mirror.CopyExt + ": " +
@@ -251,7 +258,11 @@ func file(root string, ev event) (any, error) {
 	input["file_path"] = copy
 	switch ev.Tool {
 	case "Read":
-		return redirect(input, "laconic: compact copy of "+rel+". To change it, Edit "+copy+", with no other Read first."), nil
+		note := ""
+		if !told(root, ev, rel) {
+			note = "laconic: compact copy of " + rel + ". To change it, Edit " + copy + ", with no other Read first."
+		}
+		return redirect(input, note), nil
 	case "Edit":
 		// Claude Code found the text in the real file. It is of use
 		// only if the copy holds it too, where the Edit will run.

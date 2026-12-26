@@ -834,3 +834,86 @@ func TestEditOfTheCopySyncsFirst(t *testing.T) {
 		t.Errorf("after the Write: %v, original %q", answer, read(t, path))
 	}
 }
+
+// Where the copy of a file is, and that it is read by now, is said once to
+// each agent of a conversation. Said on every Read, it cost some 60 tokens
+// each time, on a Read of a few lines too.
+func TestTheCopyIsNamedOncePerConversation(t *testing.T) {
+	root := repo(t, map[string]string{"a.go": src, "b.go": src})
+	start := func(session, source string) {
+		t.Helper()
+		run(t, "session-start", map[string]any{"cwd": root, "session_id": session, "source": source})
+	}
+	// note reads a file and returns the note that came with the answer.
+	note := func(session, agent, rel string, more map[string]any) string {
+		t.Helper()
+		in := map[string]any{"file_path": filepath.Join(root, rel)}
+		for k, v := range more {
+			in[k] = v
+		}
+		ev := tool("Read", in)
+		if session != "" {
+			ev["session_id"] = session
+		}
+		if agent != "" {
+			ev["agent_id"] = agent
+		}
+		s := part(t, run(t, "pre-tool-use", ev))
+		if got, _ := s["updatedInput"].(map[string]any); got["file_path"] != copyPath(root, rel) {
+			t.Fatalf("Read %s: updatedInput = %v", rel, got)
+		}
+		text, _ := s["additionalContext"].(string)
+		return text
+	}
+	start("s1", "startup")
+	if got := note("s1", "", "a.go", map[string]any{"limit": 5.0}); !strings.Contains(got, copyPath(root, "a.go")) {
+		t.Errorf("the first Read: note %q", got)
+	}
+	for _, more := range []map[string]any{nil, {"offset": 2.0, "limit": 1.0}} {
+		if got := note("s1", "", "a.go", more); got != "" {
+			t.Errorf("a later Read %v: note %q", more, got)
+		}
+	}
+	// Another file, another conversation, and a subagent, which has a
+	// context of its own, have not been told.
+	for name, got := range map[string]string{
+		"another file":         note("s1", "", "b.go", nil),
+		"another conversation": note("s2", "", "a.go", nil),
+		"a subagent":           note("s1", "agent-7", "a.go", nil),
+	} {
+		if got == "" {
+			t.Errorf("%s: no note", name)
+		}
+	}
+	if got := note("s1", "agent-7", "a.go", nil); got != "" {
+		t.Errorf("the subagent's second Read: note %q", got)
+	}
+	// A conversation that is resumed still has the note. After a
+	// compaction it may not, and a new one never had it.
+	start("s1", "resume")
+	if got := note("s1", "", "a.go", nil); got != "" {
+		t.Errorf("after a resume: note %q", got)
+	}
+	for _, source := range []string{"compact", "clear", "startup"} {
+		start("s1", source)
+		if got := note("s1", "", "a.go", nil); got == "" {
+			t.Errorf("after %s: no note", source)
+		}
+		if got := note("s1", "agent-7", "a.go", nil); got == "" {
+			t.Errorf("after %s, the subagent: no note", source)
+		}
+	}
+	if got := note("s2", "", "a.go", nil); got != "" {
+		t.Errorf("the other conversation was made to forget: note %q", got)
+	}
+	// An event that does not say which conversation it is from: told each time.
+	for i := 0; i < 2; i++ {
+		if got := note("", "", "a.go", nil); got == "" {
+			t.Error("no session: no note")
+		}
+	}
+	// A session id is not trusted as a file name.
+	if got := note("../../x", "", "a.go", nil); got == "" || exists(filepath.Join(root, "x")) || exists(filepath.Join(root, ".laconic", "x")) {
+		t.Errorf("an odd session id: note %q", got)
+	}
+}
