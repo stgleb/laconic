@@ -55,6 +55,17 @@ type Retabler interface {
 	Retable(min, src, prev []byte) (table []byte, err error)
 }
 
+// Liner is a Plugin that can say where a line of an original is in a copy
+// of it. Compilers and tests name places by the lines of the real file; an
+// agent has the copy.
+type Liner interface {
+	// Lines returns, for each given line of src, counted from 1, the
+	// line of min that holds the same code, or 0 if there is none. min
+	// may be a copy in any layout; it fails unless the two hold the same
+	// code.
+	Lines(src, min []byte, lines []int) ([]int, error)
+}
+
 // Patterned is a Plugin that can name the files it takes by pattern, for a
 // tool that is told in patterns which files are meant: "*.go".
 type Patterned interface {
