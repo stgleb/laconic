@@ -740,3 +740,97 @@ func TestACopyNamedWithoutItsEndingIsFound(t *testing.T) {
 		}
 	}
 }
+
+// A conversation that goes on still holds the text of the copies it edited.
+// Claude Code starts the session again when a conversation is resumed or
+// forked, and after a compaction, and says which in "source". Only a new
+// conversation gets the copies back in compact form: put back under a
+// resumed one, a copy no longer held the text the agent had written, and
+// its next Edit failed.
+func TestCopiesStayAsWrittenWhileAConversationGoesOn(t *testing.T) {
+	root := repo(t, map[string]string{"a.go": src})
+	start := func(source string) map[string]any {
+		t.Helper()
+		in := map[string]any{"cwd": root}
+		if source != "" {
+			in["source"] = source
+		}
+		return run(t, "session-start", in)
+	}
+	start("startup")
+	mirror := copyPath(root, "a.go")
+	edited := "package a\nfunc F() int {\n\tx := 1 // set\n\treturn x\n}\n"
+	edit := func() {
+		t.Helper()
+		write(t, mirror, edited) // what the Edit tool did
+		if answer := run(t, "post-tool-use", tool("Edit", map[string]any{"file_path": mirror})); answer != nil {
+			t.Fatalf("answer = %v", answer)
+		}
+	}
+	edit()
+	for _, source := range []string{"resume", "compact", "fork"} {
+		s := part(t, start(source))
+		if got := read(t, mirror); got != edited {
+			t.Errorf("after %s the copy = %q", source, got)
+		}
+		// The agent is told again how files are served: after a
+		// compaction the first telling is gone.
+		if note, _ := s["additionalContext"].(string); !strings.Contains(note, "compact") {
+			t.Errorf("after %s: answer %v", source, s)
+		}
+	}
+	for _, source := range []string{"clear", "startup", ""} {
+		edit()
+		start(source)
+		if got := read(t, mirror); got != "package a\nfunc F()int{\nx:=1\nreturn x}\n" {
+			t.Errorf("after %q the copy = %q", source, got)
+		}
+	}
+	if got := read(t, filepath.Join(root, "a.go")); !strings.Contains(got, "x := 1 // set") || !strings.Contains(got, "// F returns one.") {
+		t.Errorf("original = %q", got)
+	}
+}
+
+// Another tool changed the original after the agent read the copy: a
+// formatter, a code generator, the user's own editor. An Edit that names the
+// copy, as an agent is told to, is made on a copy that is up to date, and
+// the merge after it has one side. Without that the merge found both sides
+// changed, dropped the edit and had the agent read the file again.
+func TestEditOfTheCopySyncsFirst(t *testing.T) {
+	root := repo(t, map[string]string{"a.go": src})
+	run(t, "session-start", map[string]any{"cwd": root})
+	path, mirror := filepath.Join(root, "a.go"), copyPath(root, "a.go")
+	added := src + "\n// G is new.\nfunc G() int {\n\treturn 2\n}\n"
+	write(t, path, added)
+	edit := map[string]any{"file_path": mirror, "old_string": "return 1", "new_string": "return 3"}
+	if answer := run(t, "pre-tool-use", tool("Edit", edit)); answer != nil {
+		t.Errorf("answer = %v", answer) // the call goes on as it is
+	}
+	if got := read(t, mirror); !strings.Contains(got, "func G()int{") || !strings.Contains(got, "return 1") {
+		t.Fatalf("the copy was not brought up to date: %q", got)
+	}
+	write(t, mirror, strings.Replace(read(t, mirror), "return 1", "return 3", 1)) // what the Edit tool does
+	if answer := run(t, "post-tool-use", tool("Edit", edit)); answer != nil {
+		t.Errorf("after the Edit: %v", answer)
+	}
+	if got := read(t, path); got != strings.Replace(added, "return 1 // one", "return 3 // one", 1) {
+		t.Errorf("original = %q", got)
+	}
+
+	// A Write puts a whole file in place of the copy, from what the agent
+	// knew of it. Brought up to date first, the copy would lose to it what
+	// the other tool did. So it is not: the merge finds both sides changed
+	// and says so.
+	changed := strings.Replace(read(t, path), "return 2", "return 4", 1)
+	write(t, path, changed)
+	stale := read(t, mirror)
+	whole := map[string]any{"file_path": mirror, "content": "package a\nfunc F()int{\nreturn 5}\n"}
+	if answer := run(t, "pre-tool-use", tool("Write", whole)); answer != nil || read(t, mirror) != stale {
+		t.Errorf("Write: answer %v, copy %q", answer, read(t, mirror))
+	}
+	write(t, mirror, "package a\nfunc F()int{\nreturn 5}\n")
+	answer := run(t, "post-tool-use", tool("Write", whole))
+	if why, _ := answer["reason"].(string); answer["decision"] != "block" || !strings.Contains(why, "original changed") || read(t, path) != changed {
+		t.Errorf("after the Write: %v, original %q", answer, read(t, path))
+	}
+}
