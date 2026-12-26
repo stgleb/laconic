@@ -207,3 +207,26 @@ func outlineHolds(t *testing.T, path string, min []byte) {
 		t.Errorf("%s: the outline does not begin with the package: %+v", path, decls)
 	}
 }
+
+// A //line comment tells the compiler to count from another number. The
+// outline's lines are the copy's own, whatever such a comment says.
+func TestOutlineCountsTheCopysOwnLines(t *testing.T) {
+	src := "package a\n\nvar x = 1\n\n//line gen.go:1000000\nfunc f() int {\n\tx++\n\treturn x\n}\n"
+	min, _, err := Plugin{}.Minify([]byte(src), nil, plugin.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(min), "//line gen.go:1000000\n") {
+		t.Fatalf("the copy lost its //line comment: %q", min)
+	}
+	outlineHolds(t, "a.go", min)
+	got, err := Plugin{}.Outline(min)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines := strings.Split(string(min), "\n")
+	last := got[len(got)-1]
+	if last.Head != "func f()int" || lines[last.First-1] != "func f()int{" || lines[last.Last-1] != "return x}" {
+		t.Errorf("outline = %+v of\n%s", got, min)
+	}
+}
