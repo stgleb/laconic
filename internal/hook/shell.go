@@ -315,6 +315,16 @@ const diffs = "laconic: this would print source files as they are on disk. `git 
 const patches = "laconic: in this session git shows source files in compact form, and a diff of that form does not apply as a patch. " +
 	"To keep a change, commit or stash it, or use `git format-patch`; to look at it, let git print it."
 
+// here reports whether the next command runs in the repository, as far as
+// that can be told. In another one git's filter leaves files as they are.
+func (g *guard) here() bool {
+	if g.cwd == "" || g.cwd == g.root {
+		return true
+	}
+	_, in := within(g.root, g.cwd)
+	return in
+}
+
 // abs returns the absolute path that a word names, or nothing if that
 // cannot be told from the word.
 func (g *guard) abs(word string) string {
@@ -573,7 +583,7 @@ func (g *guard) git(args []string, saved bool) string {
 		return arg == "--output" || strings.HasPrefix(arg, "--output=")
 	})
 	patched := func() string {
-		if compact && saved && g.pathspecs(rest, true, false) != "" {
+		if compact && saved && g.here() && g.pathspecs(rest, true, false) != "" {
 			return patches
 		}
 		return g.pathspecs(rest, true, compact)

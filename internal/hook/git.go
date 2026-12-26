@@ -33,9 +33,21 @@ import (
 // place of the file when laconic is its filter. git names the file itself or
 // a temporary copy of the same name. A file that no plugin takes, or that
 // cannot be minified, is written as it is.
-func Textconv(path string, out io.Writer) error {
+//
+// root is the repository the filter was set for. The setting is in the
+// environment of a session's shell, and so holds wherever that shell runs
+// git: in another repository, or another work tree of this one. Their files
+// the agent reads as they are. git runs a filter at the top of the work tree
+// it shows, so anywhere but in root a file is written as it is.
+func Textconv(root, path string, out io.Writer) error {
 	src, err := os.ReadFile(path)
 	if err != nil {
+		return err
+	}
+	if here, err := os.Stat("."); err != nil {
+		return err
+	} else if there, err := os.Stat(root); err != nil || !os.SameFile(here, there) {
+		_, err = out.Write(src)
 		return err
 	}
 	for _, name := range plugin.Names() {
@@ -148,7 +160,7 @@ func setGitFilter(root string, r *mirror.Repo) bool {
 	}
 
 	// git runs the filter through the shell, with the file's path after it.
-	filter := quote(self) + " textconv"
+	filter := quote(self) + " -C " + quote(root) + " textconv"
 	var block strings.Builder
 	block.WriteString("# laconic: git shows source files in compact form (diff, show, log -p, blame)\n")
 	block.WriteString("if [ -z \"${LACONIC_GIT:-}\" ]; then\n\tLACONIC_GIT=1\n\tlaconic_n=${GIT_CONFIG_COUNT:-0}\n")
