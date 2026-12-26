@@ -1,5 +1,18 @@
 # laconic
 
+> **Status, December 2026: no longer developed.** Laconic was built to save
+> an agent's tokens. Measured in real sessions with Claude Sonnet 5.6, it
+> does not save enough to tell: over three rounds of eight bug fixes the
+> sessions added 5.2% fewer tokens with version 0.4.0 than without the
+> plugin, and the same session run twice differs by more than that. Claude
+> counts indentation and spaces at next to nothing, so a compact copy is a
+> fifth smaller for it and not a third. And an agent reads so much text at
+> a time, whatever the text holds: a denser copy gives it more code, not
+> fewer tokens. Two parts did save, and neither needs a compact copy:
+> search results laid out by file, and the outline of a long file.
+> [bench/README.md](bench/README.md#real-sessions) has the measurements.
+> Version 0.4.0 is the last release, and works as this page describes.
+
 Laconic keeps a minified copy of a repository's source code, so an LLM coding
 agent can read the compact copy instead of the original and spend fewer
 tokens. Edits made to the compact copy are merged back into the real files,
