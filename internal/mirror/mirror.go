@@ -146,7 +146,7 @@ func open(root string, create, anyway bool) (*Repo, error) {
 func (r *Repo) statePath() string { return filepath.Join(r.Root, Dir, "state.json") }
 
 // format bumps when the minifier writes copies differently.
-const format = 4
+const format = 5
 
 // stamp names what the copies in the mirror were made with: the minifier's
 // format and the settings. Copies made under another stamp are made again.

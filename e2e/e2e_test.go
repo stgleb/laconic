@@ -198,7 +198,7 @@ func TestEditSyncCycle(t *testing.T) {
 	if out := mustRun(t, root, "sync"); !strings.HasPrefix(out, "1 file(s) updated") {
 		t.Fatalf("sync: %s", out)
 	}
-	if !bytes.Contains(read(t, mirror), []byte("func added()int{return 42}")) {
+	if !bytes.Contains(read(t, mirror), []byte("func added()int{\nreturn 42}")) {
 		t.Error("mirror does not hold the edit")
 	}
 	mustRun(t, root, "verify")

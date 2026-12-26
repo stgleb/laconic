@@ -53,7 +53,7 @@ func TestSyncAndVerify(t *testing.T) {
 		r.Files["c.go"].Status != Passthrough || r.Files["notes.txt"] != nil {
 		t.Fatalf("statuses: %+v", r.Files)
 	}
-	if got := read(t, r.MirrorPath("a/a.go")); got != "package a\nfunc F()int{return 1}\n" {
+	if got := read(t, r.MirrorPath("a/a.go")); got != "package a\nfunc F()int{\nreturn 1}\n" {
 		t.Fatalf("mirror: %q", got)
 	}
 	if got := read(t, r.MirrorPath("b.go")); got != "package b\nfunc G(){}\n" {
@@ -150,7 +150,7 @@ func TestSyncShortNames(t *testing.T) {
 	}
 	r.Sync()
 	orig, copy := filepath.Join(root, "a.go"), r.MirrorPath("a.go")
-	const body = "package p\nfunc F(values[]int)int{a:=0;for _,v:=range values{a+=v};if a>9{a=9};return a}\n"
+	const body = "package p\nfunc F(values[]int)int{\na:=0\nfor _,v:=range values{\na+=v}\nif a>9{\na=9}\nreturn a}\n"
 	if got := read(t, copy); got != "//laconic:names a=total\n"+body {
 		t.Fatalf("mirror: %q", got)
 	}
@@ -403,7 +403,7 @@ func TestEditedCopyIsKeptAsWritten(t *testing.T) {
 	r, _ = Open(root, false)
 	r.KeepEdits = true
 	r.Sync()
-	if got := read(t, copy); r.Rejected["a.go"] == "" || got != "package a\nfunc F()int{return 2+1}\n" || r.Files["a.go"].Loose {
+	if got := read(t, copy); r.Rejected["a.go"] == "" || got != "package a\nfunc F()int{\nreturn 2+1}\n" || r.Files["a.go"].Loose {
 		t.Errorf("rejected %v, copy = %q", r.Rejected, got)
 	}
 
@@ -415,7 +415,7 @@ func TestEditedCopyIsKeptAsWritten(t *testing.T) {
 		t.Fatalf("copy = %q", read(t, copy))
 	}
 	r = sync(false)
-	if got := read(t, copy); got != "package a\nfunc F()int{return 2+1}\n" || r.Files["a.go"].Loose {
+	if got := read(t, copy); got != "package a\nfunc F()int{\nreturn 2+1}\n" || r.Files["a.go"].Loose {
 		t.Errorf("copy = %q, entry %+v", got, r.Files["a.go"])
 	}
 }
@@ -530,7 +530,7 @@ func TestSyncSurvivesAPluginThatPanics(t *testing.T) {
 	if got := read(t, filepath.Join(root, "a.go")); !strings.Contains(got, "return 2 // one") || len(r.Rejected) != 0 {
 		t.Errorf("original = %q, rejected %v", got, r.Rejected)
 	}
-	if got := read(t, filepath.Join(root, Dir, "mirror", "a.go")); got != "package a\nfunc F()int{return 2}\n" {
+	if got := read(t, filepath.Join(root, Dir, "mirror", "a.go")); got != "package a\nfunc F()int{\nreturn 2}\n" {
 		t.Errorf("copy = %q", got)
 	}
 	// And the next sync finds nothing to do.

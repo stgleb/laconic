@@ -15,7 +15,7 @@ import (
 
 const src = "// Package a is a test.\npackage a\n\n// F returns one.\nfunc F() int {\n\treturn 1 // one\n}\n"
 
-const compact = "package a\nfunc F()int{return 1}\n"
+const compact = "package a\nfunc F()int{\nreturn 1}\n"
 
 // repo makes a git repository holding the given files and points the hooks
 // at it.
@@ -319,7 +319,7 @@ func TestEditedCopyStaysAsWrittenForTheSession(t *testing.T) {
 		t.Errorf("copy = %q", read(t, mirror))
 	}
 	run(t, "session-start", map[string]any{"cwd": root})
-	if got := read(t, mirror); got != "package a\nfunc F()int{x:=1;return x}\n" {
+	if got := read(t, mirror); got != "package a\nfunc F()int{\nx:=1\nreturn x}\n" {
 		t.Errorf("copy at the next session = %q", got)
 	}
 }
@@ -367,7 +367,7 @@ func TestEditOfAStaleCopyIsReported(t *testing.T) {
 	if answer["decision"] != "block" || !strings.Contains(why, "original changed") || !strings.Contains(why, "Read") || strings.Contains(why, "parse") {
 		t.Errorf("answer = %v", answer)
 	}
-	if read(t, filepath.Join(root, "a.go")) != changed || read(t, mirror) != "package a\nfunc F()int{return 7}\n" {
+	if read(t, filepath.Join(root, "a.go")) != changed || read(t, mirror) != "package a\nfunc F()int{\nreturn 7}\n" {
 		t.Errorf("original %q, copy %q", read(t, filepath.Join(root, "a.go")), read(t, mirror))
 	}
 }

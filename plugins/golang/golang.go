@@ -1,9 +1,9 @@
 // Package golang is the laconic plugin for Go source files.
 //
 // Minify writes the file's tokens with as little between them as the scanner
-// allows: no indentation, no comments, and a semicolon where a line break
-// ended a statement. Each top-level declaration starts a line of its own,
-// and so does each one in a top-level group. Compiler directives are kept.
+// allows: no indentation and no comments. A statement has a line to itself,
+// and the body of a block starts a line where it did in the source. Compiler
+// directives are kept.
 // Everything left out goes into a restore table, so the original comes back
 // byte for byte.
 package golang
@@ -194,10 +194,10 @@ func ownLine(t tok) bool {
 	return t.own || t.kind == token.COMMENT && strings.HasPrefix(t.text, "//")
 }
 
-// wrap is the length past which a line of minified text is broken off at
-// the next statement end or comma. A break there costs what the semicolon
-// did, and it keeps a long function from being one line: a part of it can
-// be read, and a search shows the line of a match.
+// wrap is the length past which a line of minified text is broken off
+// after the next comma. A long list of values has no statement end to break
+// at, and a line that cannot be read in part or shown by a search is of no
+// use to an agent.
 const wrap = 160
 
 func (Plugin) Minify(src, prev []byte, opt plugin.Options) (min, table []byte, err error) {
@@ -222,7 +222,6 @@ func (Plugin) Minify(src, prev []byte, opt plugin.Options) (min, table []byte, e
 	wrote := make([]tok, len(kept)) // the tokens as the copy spells them
 	end := 0                        // offset in src just past the previous kept token
 	line := 0                       // offset in out where its last line starts
-	var open []token.Token          // the brackets t is inside of, outermost first
 	put := func(sep string, gap []byte) {
 		if sep != string(gap) {
 			splices = append(splices, plugin.Splice{Off: len(out), Del: len(sep), Ins: gap})
@@ -249,14 +248,19 @@ func (Plugin) Minify(src, prev []byte, opt plugin.Options) (min, table []byte, e
 				sep = "\n\n"
 			}
 		case t.semi && t.kind != token.RPAREN && t.kind != token.RBRACE:
-			sep = ";"
-			if len(open) == 0 || len(open) == 1 && open[0] == token.LPAREN || len(out)-line >= wrap {
-				// Between declarations at the top level, or in a
-				// group there, and where the line is long: a line
-				// break costs the same, and a declaration starts
-				// its line.
-				sep = "\n"
-			}
+			// A statement or a declaration ends. A line break costs
+			// what a semicolon would, and the tools an agent reads
+			// with go by lines: a search shows the lines that match,
+			// and a part of a file is asked for as a count of them.
+			// Joined on one line, every match brought the rest of
+			// its function along.
+			sep = "\n"
+		case kept[i-1].kind == token.LBRACE && t.kind != token.RBRACE && bytes.IndexByte(gap, '\n') >= 0:
+			// A block opens, or a list of values, and the source
+			// goes on below: so does the copy. The line that opens
+			// a function, a loop or a branch then holds no more
+			// than that.
+			sep = "\n"
 		case kept[i-1].kind == token.COMMA && len(out)-line >= wrap:
 			sep = "\n" // a long list of values has no statement end to break at
 		case needSpace(wrote[i-1].text, w.text):
@@ -275,14 +279,6 @@ func (Plugin) Minify(src, prev []byte, opt plugin.Options) (min, table []byte, e
 		}
 		wrote[i] = w
 		end = t.end()
-		switch t.kind {
-		case token.LPAREN, token.LBRACK, token.LBRACE:
-			open = append(open, t.kind)
-		case token.RPAREN, token.RBRACK, token.RBRACE:
-			if len(open) > 0 {
-				open = open[:len(open)-1]
-			}
-		}
 	}
 	if len(kept) > 0 {
 		put("\n", src[end:])
